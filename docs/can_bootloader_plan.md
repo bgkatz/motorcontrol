@@ -139,10 +139,55 @@ In keeping with how math changes are verified here: compile `boot_proto.c` nativ
 - **Two nodes with the same ID** (e.g. two fresh boards both defaulting to 1) can't be updated separately; GET_INFO replies would collide. The chip UID is reported so a later "select by UID" command could fix this; not planned for v1.
 - The checked-in `Debug/` and `Release/` CubeIDE outputs will be stale after the relocation.
 
+## Decisions so far
+
+- Boot listen window: ~100 ms, accepted.
+- Host adapter: CANable over slcan; the tool defaults to `python-can`'s `slcan` interface.
+- Updates happen with no motors running: the tool checks every node it can see is in menu mode before starting.
+- Bootloader reservation: 32 KB.
+- Fallback to the old firmware is wanted if it isn't a big lift — see below. Layout choice is pending one question.
+
+## Keeping the old firmware on a failed update (staging slot)
+
+Proposed instead of true A/B: the bootloader downloads into a **staging slot**, and only after the staged image passes its CRC does it erase the main slot and copy it across. The app always runs from the main slot, so there is one link address and one image.
+
+- Download fails or is interrupted: main slot untouched, old firmware boots as normal.
+- Power lost during the copy: staging is still valid, so the bootloader repeats the copy on the next boot. The rule is simply "staging valid and different from main → copy", so there is no marker to get out of sync.
+- Not covered: automatic rollback from a new image that is intact but misbehaves. That case is recovered by re-flashing over CAN through the boot listen window. Covering it needs true A/B (two link addresses, boot-confirmation counter), which is the larger lift.
+
+Extra work over the single-slot design: a copy routine and a slightly longer boot decision. Small.
+
+### Flash budget with two slots
+
+The limit is sector granularity, not total flash. The config is ~1.3 KB but occupies two 128 KB sectors.
+
+| | Layout 1: config stays put | Layout 2: config moves to small sectors |
+|---|---|---|
+| Sectors 0–1 (32 KB) | bootloader | bootloader |
+| Sectors 2–3 (2 × 16 KB) | main slot | config A / config B |
+| Sector 4 (64 KB) | main slot | main slot |
+| Sector 5 (128 KB) | staging | main slot |
+| Sectors 6–7 (2 × 128 KB) | config A / config B | staging |
+| **Max firmware size** | **96 KB** | **192 KB** |
+| Headroom over today's 58 KB | 38 KB | 134 KB |
+| Max config size | 128 KB | 16 KB (12x today's) |
+| Migration | none | new firmware imports the old config from sector 6/7 on first boot and re-saves it to the small sectors, as the legacy import does today |
+| Side effect | — | config saves stall the CPU ~0.25-0.5 s instead of 1-2 s |
+
+For scale: a pair of 32 × 32 float tables is 8 KB; a pair of 64 × 64 is 32 KB (half that as int16).
+
+## Initial flashing
+
+Fresh MCU:
+
+1. `make` builds the bootloader, the stamped app, and a combined `.hex`.
+2. `make flash` writes the combined image over ST-Link — one step, as today.
+3. The app boots with default config (CAN ID 1); set the ID and calibrate over serial as today.
+
+Alternative: ST-Link only the bootloader. With no valid app the node sits in update mode at ID 1, and the app is loaded with `can_flash.py`. Fresh boards all default to ID 1, so this works one board on the bus at a time.
+
+Boards already in service: the same single ST-Link flash, using a sector-erase write rather than a mass erase so the stored config survives. No option-byte changes are needed.
+
 ## Open questions
 
-1. **Boot listen window** — is ~100 ms of extra start-up acceptable in exchange for being able to recover a node whose app boots but can't talk CAN? (Alternative: no window; such a node needs an ST-Link.)
-2. **Host adapter** — which CAN interface do you use on the PC side? It affects only the tool's defaults if it's something `python-can` supports.
-3. **Updating on a live bus** — should the tool insist that all nodes are in menu mode, or allow updating one node while others run? The protocol permits either; bus load is the only concern.
-4. **Bootloader reservation** — 32 KB (recommended, leaves room for e.g. a UART fallback) or 16 KB?
-5. **Failed update behaviour** — is "node waits in the bootloader until re-flashed" acceptable, or do you want the old firmware to keep running (the A/B design)?
+1. Are the d/q tables compile-time constants (part of the firmware image) or per-motor data that must survive a firmware update (config)? This picks the layout: firmware tables favour Layout 2; large per-motor tables don't fit Layout 2's 16 KB config sectors.
