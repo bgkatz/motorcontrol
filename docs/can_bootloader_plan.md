@@ -205,3 +205,18 @@ The d/q tables are compile-time constants today (two 41 x 41 float tables, 13.4 
 - If the tables become parameters they go in sectors 4 and 7 as a second ping-pong pair (64 KB capacity), separate from the small config so changing a setup value doesn't rewrite the tables. That is an app-only change; the bootloader knows only the main slot, the staging slot, and where to read the node ID.
 - The alternative of giving the firmware sectors 4-5 (192 KB) leaves only the 16 KB config sectors for future tables: two 41 x 41 float tables plus today's config is 14.7 KB, which fits with ~1.6 KB spare.
 - Existing boards: the new firmware imports the old config from sector 6/7 on first boot and re-saves it to sectors 2/3, before sector 6 is ever used for staging.
+
+## Portability (STM32G4 / CAN-FD)
+
+One bootloader source tree with a thin per-MCU port, producing one binary per board. The host tool and wire protocol are shared.
+
+- `bootloader/common/`: protocol state machine, boot decision, image check, staging copy, software CRC.
+- `bootloader/port/<mcu>/`: clock, CAN send/receive, flash erase/program, watchdog, gate-drive-off pin, memory map. Only `stm32f446` is written and tested in this work.
+
+Rules that keep the protocol MCU-neutral:
+
+- The host never sees sectors or pages: it addresses by image offset, and learns slot size, max block size and max frame payload from GET_INFO.
+- Data frames are `[seq][payload]` with the payload length taken from the frame, so 8-byte classic and 64-byte FD frames use the same code. Classic frames are always supported; FD is an optional speed-up negotiated via GET_INFO.
+- Block and image lengths are multiples of 8 bytes (G4 flash programs 64-bit words).
+- The image header carries a board ID, checked by the tool and the bootloader.
+- The image header sits at a fixed offset (0x200) that clears the vector table on both families.
