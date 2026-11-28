@@ -9,13 +9,17 @@ Firmware for an STM32F446-based 3-phase motor controller (FOC / field-oriented c
 ## Build
 
 ```
-make            # outputs build/motorcontrol.elf/.bin/.hex (arm-none-eabi-gcc + make, both on PATH)
+make            # application + CAN bootloader (arm-none-eabi-gcc, make and python3 on PATH)
+                #   build/motorcontrol.bin  stamped application image (send this over CAN)
+                #   build/motorcontrol.hex  bootloader + application (first flash over ST-Link)
+                #   build/motorcontrol.elf  application only (debugging)
 make DEBUG=1    # -Og/-g3 debug build
-make flash      # flash over ST-Link (STM32_Programmer_CLI or st-flash)
+make flash      # flash bootloader + application over ST-Link (STM32_Programmer_CLI or st-flash)
+make test       # bootloader fault-injection tests on the PC (host cc + python3)
 make clean
 ```
 
-The STM32CubeIDE project also still works. There are no automated tests; verification is a clean build plus bench testing by the maintainer. For pure math changes (e.g. `math_ops.c`), a bit-faithful float32 Python simulation (numpy `float32`, C-style truncating casts) compared against float64 references has been used to verify before flashing.
+The STM32CubeIDE project also still works (application only; it compiles `Core/` and `Drivers/`, not `bootloader/`). The control firmware has no automated tests; verification is a clean build plus bench testing by the maintainer. The bootloader's shared code does have PC tests (`make test`). For pure math changes (e.g. `math_ops.c`), a bit-faithful float32 Python simulation (numpy `float32`, C-style truncating casts) compared against float64 references has been used to verify before flashing.
 
 **CubeMX caveat:** `adc.c` and `tim.c` contain hand edits *outside* the `USER CODE` blocks (triple injected simultaneous ADC mode, TIM1 TRGO on update). Regenerating from `motorcontrol.ioc` will silently revert them. Don't regenerate.
 
@@ -29,8 +33,8 @@ Everything is organized around a hard 40 kHz (25 µs, `DT`) control interrupt an
 Invariants to preserve:
 
 - **Never `printf`, write flash, or do blocking SPI transactions in the ISR path** (`run_fsm` and below). The only exceptions are the encoder SPI read in `ps_sample`, the DRV gate enable/disable on state transitions, and short calibration milestone prints that occur at zero-current moments.
-- **Flash writes stall the whole CPU for up to ~2 s** (128 KB sector erase, single-bank part). They must go through `save_preferences()` (`fsm.c`), which kicks the watchdog first, and only run in states where the gate drive is off.
-- **The IWDG (~4 s timeout) is kicked by the control ISR.** Don't add anything that stalls longer than the flash erase. Its timeout cannot be shortened below ~2.7 s worst-case because of the erase stall and LSI tolerance (17–47 kHz).
+- **Flash writes stall the whole CPU** (up to ~0.5 s for a 16 KB config sector erase, single-bank part). They must go through `save_preferences()` (`fsm.c`), which kicks the watchdog first, and only run in states where the gate drive is off. The one exception is the config migration save in `main()`, before the control loop starts.
+- **The IWDG (~4 s timeout) is kicked by the control ISR.** Don't add anything that stalls longer than the flash erase. The bootloader uses the same timeout and needs it: its 128 KB slot erase stalls for up to ~2 s, and LSI tolerance (17–47 kHz) eats the rest of the margin.
 - **SPI1 (DRV8323) is shared** between the ISR (gate enable/disable on state transitions) and the main loop (fault register reads). Main-loop access must mask `PWM_ISR` around the SPI transaction, print afterwards.
 - **Fault handlers call `fault_shutdown()`** — gate drive off by GPIO (never SPI; the bus may be wedged) plus TIM1 MOE clear. Keep it register-writes-only.
 
@@ -38,16 +42,26 @@ Invariants to preserve:
 
 - Global singleton structs (`controller`, `comm_encoder`, `state`, `comm_encoder_cal`, `can_tx/rx`, `drv`, `prefs`) are defined in `main.c` and extern'd everywhere via `structs.h`.
 - `hw_config.h` — pin/peripheral/timer mapping and hardware constants. Most porting happens here.
-- `user_config.h` — user parameters as macros aliasing `__float_reg[]`/`__int_reg[]`, persisted by `preference_writer` as CRC-checked, sequence-numbered blocks ping-ponged between flash sectors 6 and 7 (a save never destroys the previous config; legacy pre-CRC configs are imported on first boot). Boot-time sanitization in `main.c` supplies defaults on an erased chip. `ENCODER_LUT` is `__int_reg[6..133]`.
+- `user_config.h` — user parameters as macros aliasing `__float_reg[]`/`__int_reg[]`, persisted by `preference_writer` as CRC-checked, sequence-numbered blocks ping-ponged between flash sectors 2 and 3 (a save never destroys the previous config). Configs from older firmware - sectors 6/7, CRC or legacy pre-CRC format - are imported on first boot and re-saved to the new sectors. The bootloader parses the same block format read-only to find its node ID (`bootloader/common/boot_config.c`): keep the two in step. Boot-time sanitization in `main.c` supplies defaults on an erased chip. `ENCODER_LUT` is `__int_reg[6..133]`.
 - FSM (`fsm.c`): modes MENU/CALIBRATION/MOTOR/SETUP/ENCODER/FAULT. Transitions execute in the ISR (`run_fsm`); `fsm_enter_state`/`fsm_exit_state` enable/disable the gate drive. Serial input arrives via `HAL_UART_RxCpltCallback` → `update_fsm`.
 - Latched faults: `check_faults` (`foc.c`, called every ISR cycle) latches overvoltage (`V_BUS_FAULT`) and gross overcurrent bits into `controller.fault`; any nonzero fault forces FAULT_MODE (gates off) until the user explicitly exits to the menu, which is what clears it. Faults are RAM-only (cleared by power cycle). `V_BUS_MAX` remains a soft torque cut below the hard fault threshold.
 - FOC (`foc.c`): `commutate` is the current loop (dq0 → PI with anti-windup → SVM → `set_dtc`); `torque_control` is the outer position/velocity/torque law; `field_weaken` runs between them. `PHASE_ORDER` (set by calibration) swaps both the PWM channel and current-sense assignment.
 - Trig (`math_ops.c` + `lookup.h`): `sincos_lut` does multiply-based range reduction + linear interpolation. `sin_tab` has 513 entries on the 2π/512 grid — the indexing and the table grid must match; the table header comment documents this.
 - Position sensing (`position_sensor.c`): velocity is computed from **integer count** differences (`count_buff`), not the float multi-turn angle, to keep resolution independent of position magnitude. Multi-turn counts are exact to ±32768 turns.
 
+## CAN bootloader
+
+Full description: `docs/can_bootloader.md`. The essentials:
+
+- Flash map (`bootloader/port/stm32f446/port_map.h`): bootloader in sectors 0-1, config in 2/3, application in sector 5 (`0x08020000`, the "main slot"), downloads staged in sector 6, sectors 4 and 7 reserved. **These addresses are baked into the bootloader**; changing them means re-flashing every board over ST-Link. The application is limited to 128 KB.
+- The application runs behind the bootloader: `main()` points `SCB->VTOR` at its own vector table, and the first 16 bytes of RAM are reserved for the request word passed across a reset. `image_header` (`main.c`, placed at offset 0x200 by the linker script) is what the bootloader validates; `tools/fw_image.py` stamps its size and CRC at build time.
+- `bootloader/common/` is MCU-independent and is what `make test` exercises on the PC; `bootloader/port/stm32f446/` is register-level, no HAL, no interrupts. The bootloader can only write the main and staging slots - keep it that way.
+- An update never touches the config sectors, and the old firmware stays installed until a complete, CRC-checked image has been staged.
+- Application side: `can_boot_cmd` (`can.c`) answers GET_INFO and ENTER in the ISR; ENTER is accepted only in MENU_MODE and the restart is done by the main loop (`bootloader_pending`).
+
 ## CAN protocol
 
-The spec-of-record is the comment table in `can.h`. Summary: 11-bit ID = `(opcode << 7) | node_id` (node ID 0–127). Opcode 0 is the legacy packed 8-byte protocol (replies to `CAN_MASTER`), so plain-ID masters work unchanged. Float opcodes: SET_PV / SET_GAINS / SET_TFF (clamped, NaN-rejected, reset the command timeout), SET_REPLY_FORMAT (RAM only), READ_VARS and telemetry replies on `(0xF<<7)|CAN_ID`. Reads deliberately do **not** reset the CAN command timeout. Readable variables are the `CAN_VAR_*` IDs; add new ones in `can_read_variable()`. IDs 0–13 are live measurements; 14–23 are read-only config and status (setup values, `VERSION_NUM`, and the FSM state), which a host has no other way to see — the setup parameters otherwise exist only on the serial setup screen. Adding IDs is safe for older masters: unknown IDs read back NaN, so a host can feature-detect by reading one and testing for NaN.
+The spec-of-record is the comment table in `can.h`. Summary: 11-bit ID = `(opcode << 7) | node_id` (node ID 0–127). Opcode 0 is the legacy packed 8-byte protocol (replies to `CAN_MASTER`), so plain-ID masters work unchanged. Float opcodes: SET_PV / SET_GAINS / SET_TFF (clamped, NaN-rejected, reset the command timeout), SET_REPLY_FORMAT (RAM only), READ_VARS and telemetry replies on `(0xF<<7)|CAN_ID`. Opcodes 0xD/0xE are the firmware update protocol (see above). Reads deliberately do **not** reset the CAN command timeout. Readable variables are the `CAN_VAR_*` IDs; add new ones in `can_read_variable()`. IDs 0–13 are live measurements; 14–23 are read-only config and status (setup values, `VERSION_NUM`, and the FSM state), which a host has no other way to see — the setup parameters otherwise exist only on the serial setup screen. Adding IDs is safe for older masters: unknown IDs read back NaN, so a host can feature-detect by reading one and testing for NaN.
 
 ## Conventions
 

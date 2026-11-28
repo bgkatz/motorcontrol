@@ -46,6 +46,7 @@ typedef struct{
 	volatile uint8_t print_pending;			// print the menu/setup screen for the current state
 	volatile uint8_t cmd_pending;			// a setup command is waiting in cmd_buff
 	volatile uint8_t zero_pending;			// zero the mechanical position and save it
+	volatile uint8_t bootloader_pending;	// restart into the CAN bootloader for a firmware update
 }FSMStruct;
 
 void run_fsm(FSMStruct* fsmstate);

@@ -391,6 +391,13 @@ void can_tx_rx(void){
 			}
 			break;
 
+		case CAN_OP_BOOT_CMD:
+			/* Firmware update: identify ourselves, or restart into the bootloader */
+			if(can_boot_cmd(&can_rx, dlc, &can_tx)){
+				HAL_CAN_AddTxMessage(&CAN_H, &can_tx.tx_header, can_tx.data, &TxMailbox);
+			}
+			break;
+
 		/* Unknown opcodes are ignored */
 	}
 

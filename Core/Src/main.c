@@ -47,6 +47,7 @@
 #include "foc.h"
 #include "math_ops.h"
 #include "calibration.h"
+#include "bootloader_if.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -100,16 +101,31 @@ void SystemClock_Config(void);
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+/* Image header, read by the CAN bootloader (and by can_boot_cmd for
+ * GET_INFO).  The build fills in size and crc (tools/fw_image.py); straight
+ * out of the linker they are 0xFFFFFFFF, which the bootloader accepts as a
+ * debugger-flashed image and runs without a CRC check. */
+const boot_image_header_t image_header __attribute__((section(".image_header"), used)) = {
+	.magic = BOOT_HDR_MAGIC,
+	.size = BOOT_HDR_UNSTAMPED,
+	.crc = BOOT_HDR_UNSTAMPED,
+	.board_id = BOOT_BOARD_ID,
+	.version = {.f = VERSION_NUM},
+	.reserved = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
+};
+extern uint32_t g_pfnVectors[];		// vector table (startup file)
+
 
 static void watchdog_init(void){
 	/* Independent watchdog, kicked by the commutation interrupt.  If the control
 	 * loop ever stops running (wedged SPI, stuck ADC poll, crash), this resets
 	 * the chip instead of leaving the PWM frozen with the gate drive enabled.
 	 *
-	 * Timeout is ~4 s nominal.  It can't be much shorter: saving preferences
-	 * erases a 128 KB flash sector, which stalls the whole CPU (including the
-	 * kicking interrupt) for up to ~2 s, and the LSI clock feeding the watchdog
-	 * is loose (17-47 kHz across parts and temperature). */
+	 * Timeout is ~4 s nominal, the same as the CAN bootloader's, which needs
+	 * it: erasing a 128 KB image slot stalls the whole CPU for up to ~2 s, and
+	 * the LSI clock feeding the watchdog is loose (17-47 kHz across parts and
+	 * temperature).  The application's own longest stall is now much shorter
+	 * (saving preferences erases a 16 KB sector, up to ~0.5 s). */
 	DBGMCU->APB1FZ |= DBGMCU_APB1_FZ_DBG_IWDG_STOP;	// pause the watchdog while halted on a breakpoint
 	IWDG->KR = 0x5555;								// enable register access
 	IWDG->PR = 0x3;									// prescaler /32: ~1 kHz tick from the ~32 kHz LSI
@@ -127,7 +143,10 @@ static void watchdog_init(void){
 int main(void)
 {
   /* USER CODE BEGIN 1 */
-
+  /* The firmware no longer sits at the start of flash, and SystemInit points
+   * the vector table there (at the bootloader).  Point it at our own table
+   * before anything enables an interrupt. */
+  SCB->VTOR = (uint32_t)g_pfnVectors;
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -165,6 +184,18 @@ int main(void)
 
   /* Load settings from flash */
   preference_writer_load(&prefs);
+
+  /* First boot after the CAN bootloader was installed: the config was found
+   * where older firmware kept it (the flash now used for staging firmware
+   * updates).  Write it to its new home straight away, before an update can
+   * overwrite the old copy.  Nothing is running yet, so the erase stall is
+   * harmless. */
+  int config_moved = 0;
+  if(prefs.migrate){
+	  IWDG->KR = 0xAAAA;
+	  config_moved = preference_writer_save(&prefs) ? 1 : -1;
+	  IWDG->KR = 0xAAAA;
+  }
 
   /* On an erased chip nothing was loaded and the registers are still zero from
    * BSS - and zero is a legal-looking value for most of them, so the checks
@@ -216,6 +247,8 @@ int main(void)
   if(isnan(THETA_MAX)){THETA_MAX = 0.0f;}
 
   printf("\r\nFirmware Version Number: %.2f\r\n", VERSION_NUM);
+  if(config_moved == 1){printf("Stored config moved to its new flash location\r\n");}
+  if(config_moved == -1){printf("!!! Moving the stored config failed - will retry on the next boot !!!\r\n");}
   if(RCC->CSR & RCC_CSR_IWDGRSTF){
 	  printf("!!! Last reset caused by the watchdog - control loop stopped running !!!\r\n");
   }

@@ -17,12 +17,15 @@
  * ping-ponged between two flash sectors.  Each save erases and rewrites the
  * sector NOT holding the newest valid block, so a power loss during a save
  * can never lose the previous config.  At load time, the valid block with
- * the highest sequence number wins.  Legacy (pre-CRC) configs are imported
- * automatically on first boot after a firmware upgrade. */
+ * the highest sequence number wins.  Configs written by older firmware - in
+ * the sectors used before the CAN bootloader existed, in either the CRC or
+ * the legacy pre-CRC format - are imported automatically on first boot. */
 
 typedef struct{
 	uint32_t sequence;			// sequence number of the loaded / last-saved block
 	uint32_t active_sector;		// 0 or 1: which sector holds the newest valid block
+	int migrate;				// 1 if the config was imported from its pre-bootloader flash
+								// location and should be saved to the new one (main() does it)
 	int loaded;					// 1 if a config was found, 0 if the chip is erased.
 								// The registers are zero-initialised, and zero is a
 								// legal-looking value for most of them, so "erased"

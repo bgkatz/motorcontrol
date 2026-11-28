@@ -26,6 +26,7 @@ extern "C" {
 
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "bootloader_if.h"
 
 /* USER CODE BEGIN Includes */
 
@@ -71,6 +72,10 @@ extern CAN_HandleTypeDef hcan1;
  * 0x4 SET_REPLY_FORMAT  M->S    [var_id_a][var_id_b]            sets telemetry reply content (RAM, not saved); telemetry reply
  * 0x5 READ_VARS         M->S    [var_id_a][var_id_b] or [var_id] one-shot read; telemetry reply; does NOT reset timeout
  * 0x6 CONTROL           M->S    [CAN_CTRL_x]                    enter motor mode / menu mode / zero
+ * 0xD BOOT_CMD          M->S    [BOOT_CMD_x, ...]               firmware update (docs/can_bootloader.md).  The application
+ *                                                               answers GET_INFO and ENTER (menu mode only: restarts into
+ *                                                               the bootloader); everything else is the bootloader's
+ * 0xE BOOT_REPLY        S->M    [BOOT_CMD_x, status, ...]       reply to BOOT_CMD, sent with ID = (0xE<<7)|CAN_ID
  * 0xF TELEMETRY         S->M    [f32 a][f32 b]                  reply to opcodes 1-5, sent with ID = (0xF<<7)|CAN_ID,
  *                                                               so the sender is identified by the ID bits
  * ------------------------------------------------------------------------ */
@@ -84,6 +89,8 @@ extern CAN_HandleTypeDef hcan1;
 #define CAN_OP_SET_REPLY_FORMAT	0x4
 #define CAN_OP_READ_VARS		0x5
 #define CAN_OP_CONTROL			0x6
+#define CAN_OP_BOOT_CMD			BOOT_CAN_OP_CMD		// 0xD
+#define CAN_OP_BOOT_REPLY		BOOT_CAN_OP_REPLY	// 0xE
 #define CAN_OP_TELEMETRY		0xF
 
 /* CAN_OP_CONTROL command bytes */
@@ -166,6 +173,7 @@ void pack_float_pair_reply(CANTxMessage *msg, float value_a, float value_b);
 void pack_telemetry_reply(CANTxMessage *msg, uint8_t var_a, uint8_t var_b);
 int can_unpack_two_floats(CANRxMessage *msg, float *a, float *b);
 float can_read_variable(uint8_t var_id);
+int can_boot_cmd(CANRxMessage *rx, uint32_t dlc, CANTxMessage *tx);
 /* USER CODE END Prototypes */
 
 #ifdef __cplusplus

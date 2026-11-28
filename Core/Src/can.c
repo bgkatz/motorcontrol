@@ -293,6 +293,64 @@ float can_read_variable(uint8_t var_id){
         }
     }
 
+/// Firmware update commands (CAN_OP_BOOT_CMD) ///
+/// The update itself is done by the CAN bootloader.  The application only
+/// identifies itself (GET_INFO, so a host can tell which of the two it is
+/// talking to) and restarts into the bootloader on request (ENTER).
+/// Called from the commutation interrupt: packs a reply and returns 1 if
+/// there is one to send.  The restart is handed to the main loop
+int can_boot_cmd(CANRxMessage *rx, uint32_t dlc, CANTxMessage *tx){
+    if((dlc < 1) || (rx->data[0] & BOOT_CMD_DATA)){return 0;}		// data frames are never answered
+    uint8_t cmd = rx->data[0];
+    uint8_t status = BOOT_ST_WRONG_STATE;		// everything but GET_INFO and ENTER needs the bootloader
+    uint32_t value = 0xFFFFFFFF, key;
+    uint8_t extra = 0;
+
+    tx->tx_header.StdId = (CAN_OP_BOOT_REPLY<<7) | CAN_ID;
+    tx->tx_header.DLC = 2;
+    tx->data[0] = cmd;
+
+    if(cmd == BOOT_CMD_GET_INFO){
+        const boot_image_header_t *bl = (const boot_image_header_t *)(BOOT_BL_BASE + BOOT_HDR_OFFSET);
+        status = (dlc == 2) ? BOOT_ST_OK : BOOT_ST_BAD_CMD;
+        switch((dlc == 2) ? rx->data[1] : 0xFF){
+            case BOOT_INFO_MODE:
+                value = BOOT_PROTO_VERSION | (BOOT_MAX_FRAME<<8) | ((uint32_t)BOOT_MAX_BLOCK<<16);
+                extra = BOOT_MODE_APP;
+                break;
+            case BOOT_INFO_BOARD:
+                value = BOOT_BOARD_ID;
+                extra = BOOT_FLAG_MAIN_VALID | ((image_header.size != BOOT_HDR_UNSTAMPED) ? BOOT_FLAG_MAIN_STAMPED : 0);
+                break;
+            case BOOT_INFO_SLOT_SIZE:	value = BOOT_SLOT_SIZE; break;
+            case BOOT_INFO_APP_VERSION:	value = image_header.version.u; break;
+            case BOOT_INFO_APP_CRC:		value = image_header.crc; break;
+            case BOOT_INFO_APP_SIZE:	value = image_header.size; break;
+            case BOOT_INFO_UID0:
+            case BOOT_INFO_UID1:
+            case BOOT_INFO_UID2:		value = ((const uint32_t *)UID_BASE)[rx->data[1] - BOOT_INFO_UID0]; break;
+            case BOOT_INFO_BL_VERSION:	value = (bl->magic == BOOT_HDR_MAGIC) ? bl->version.u : 0; break;
+            default:					if(status == BOOT_ST_OK){status = BOOT_ST_BAD_ARG;} break;
+        }
+        tx->tx_header.DLC = 8;
+        tx->data[2] = (dlc == 2) ? rx->data[1] : 0;
+        memcpy(&tx->data[3], &value, 4);
+        tx->data[7] = extra;
+    }
+    else if(cmd == BOOT_CMD_ENTER){
+        memcpy(&key, &rx->data[1], 4);
+        if(dlc != 5){status = BOOT_ST_BAD_CMD;}
+        else if(key != BOOT_KEY){status = BOOT_ST_BAD_KEY;}
+        else if((state.state == MENU_MODE) && (state.next_state == MENU_MODE)){
+            /* Gate drive is off.  The main loop does the restart, after this reply has gone out */
+            state.bootloader_pending = 1;
+            status = BOOT_ST_OK;
+        }
+    }
+    tx->data[1] = status;
+    return 1;
+    }
+
 /* USER CODE END 1 */
 
 /************************ (C) COPYRIGHT STMicroelectronics *****END OF FILE****/

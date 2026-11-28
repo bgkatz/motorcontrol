@@ -8,13 +8,22 @@
 #include <string.h>
 #include "preference_writer.h"
 #include "user_config.h"
+#include "bootloader_if.h"
 #include "stm32f4xx_hal.h"
 #include "stm32f4xx_flash.h"
 
-/* The two 128 KB sectors at the top of the STM32F446RE's 512 KB flash */
+/* Sectors 2 and 3 (16 KB each), between the CAN bootloader and the image
+ * slots - see bootloader/port/stm32f446/port_map.h for the whole flash map.
+ * The bootloader reads the newest block here (read-only) to learn its node ID,
+ * so the block layout below is mirrored in bootloader/common/boot_config.c */
 #define N_SECTORS			2
-static const uint32_t sector_addr[N_SECTORS] = {0x08040000, 0x08060000};	// sectors 6 and 7
-static const uint16_t sector_id[N_SECTORS]   = {FLASH_Sector_6, FLASH_Sector_7};
+static const uint32_t sector_addr[N_SECTORS] = {BOOT_CONFIG_A, BOOT_CONFIG_B};
+static const uint16_t sector_id[N_SECTORS]   = {FLASH_Sector_2, FLASH_Sector_3};
+
+/* Where the config lived before the bootloader existed: sectors 6 and 7.
+ * Only ever read, to import it once.  Sector 6 is now the staging slot for
+ * firmware updates, so it may hold firmware instead */
+static const uint32_t old_sector_addr[N_SECTORS] = {BOOT_CONFIG_OLD_A, BOOT_CONFIG_OLD_B};
 
 #define CONFIG_MAGIC		0x434F4E46	// 'CONF'
 #define CONFIG_VERSION		1
@@ -49,8 +58,8 @@ static uint32_t crc_of_ram_config(uint32_t sequence){
 	return CRC->DR;
 }
 
-static int block_valid(int sector, uint32_t *sequence){
-	const uint32_t *b = (const uint32_t *)sector_addr[sector];
+static int block_valid(uint32_t addr, uint32_t *sequence){
+	const uint32_t *b = (const uint32_t *)addr;
 	if(b[OFFS_MAGIC] != CONFIG_MAGIC){return 0;}
 	if(b[OFFS_VERSION] != CONFIG_VERSION){return 0;}
 	crc_begin();
@@ -61,47 +70,73 @@ static int block_valid(int sector, uint32_t *sequence){
 	return 1;
 }
 
-void preference_writer_load(PreferenceWriter *pr){
+/* Index of the newest valid block of a sector pair, or -1 */
+static int newest_valid(const uint32_t *addr, uint32_t *sequence){
 	uint32_t seq[N_SECTORS];
 	int valid[N_SECTORS];
-	for(int s = 0; s < N_SECTORS; s++){valid[s] = block_valid(s, &seq[s]);}
+	for(int s = 0; s < N_SECTORS; s++){valid[s] = block_valid(addr[s], &seq[s]);}
 
 	int src = -1;
 	if(valid[0] && valid[1]){src = (seq[1] > seq[0]) ? 1 : 0;}	// newest block wins
 	else if(valid[0]){src = 0;}
 	else if(valid[1]){src = 1;}
+	if(src >= 0){*sequence = seq[src];}
+	return src;
+}
 
+static void load_registers(const uint32_t *payload){
+	for(int i = 0; i < N_INT_REG; i++){__int_reg[i] = (int)payload[i];}
+	memcpy(__float_reg, (const void *)&payload[N_INT_REG], N_FLOAT_REG*sizeof(float));
+}
+
+void preference_writer_load(PreferenceWriter *pr){
+	uint32_t sequence = 0;
+	pr->migrate = 0;
+
+	int src = newest_valid(sector_addr, &sequence);
 	if(src >= 0){
-		const uint32_t *b = (const uint32_t *)sector_addr[src];
-		for(int i = 0; i < N_INT_REG; i++){__int_reg[i] = (int)b[OFFS_PAYLOAD + i];}
-		memcpy(__float_reg, (const void *)&b[OFFS_PAYLOAD + N_INT_REG], N_FLOAT_REG*sizeof(float));
+		load_registers((const uint32_t *)sector_addr[src] + OFFS_PAYLOAD);
 		pr->active_sector = src;
-		pr->sequence = seq[src];
+		pr->sequence = sequence;
 		pr->loaded = 1;
 		return;
 	}
 
-	/* No valid block.  If there's a legacy (pre-CRC) config in the first
-	 * sector - raw registers starting at the sector base, written by firmware
-	 * from before this format - import it so calibration survives the
-	 * firmware upgrade.  It isn't re-saved here; the first save writes the
-	 * new format to the OTHER sector, so the legacy data stays intact as a
-	 * fallback until the save after that. */
-	const uint32_t *legacy = (const uint32_t *)sector_addr[0];
-	pr->loaded = (legacy[0] != 0xFFFFFFFF);
+	/* Nothing in the config sectors.  Either the chip is new, or this is the
+	 * first boot since the bootloader was installed and the config is still
+	 * where older firmware put it.  Import it; main() then saves it to the
+	 * config sectors (pr->migrate), before a firmware update can overwrite
+	 * the old location. */
+	pr->active_sector = 1;		// so the first save targets sector 0
+	pr->sequence = 0;
+
+	src = newest_valid(old_sector_addr, &sequence);
+	if(src >= 0){
+		load_registers((const uint32_t *)old_sector_addr[src] + OFFS_PAYLOAD);
+		pr->sequence = sequence;
+		pr->loaded = 1;
+		pr->migrate = 1;
+		return;
+	}
+
+	/* No valid block there either.  Firmware from before the CRC format stored
+	 * the raw registers at the base of the first old sector - import those so
+	 * calibration survives.  That sector is now the staging slot, so first
+	 * rule out firmware: an image (even one the bootloader has invalidated)
+	 * starts with a stack pointer, 0x20xxxxxx, where a config has PHASE_ORDER. */
+	const uint32_t *legacy = (const uint32_t *)old_sector_addr[0];
+	pr->loaded = (legacy[0] != 0xFFFFFFFF) && ((legacy[0] >> 24) != 0x20);
 	if(pr->loaded){
-		for(int i = 0; i < N_INT_REG; i++){__int_reg[i] = (int)legacy[i];}
-		memcpy(__float_reg, (const void *)&legacy[N_INT_REG], N_FLOAT_REG*sizeof(float));
+		load_registers(legacy);
+		pr->migrate = 1;
 	}
 	/* Otherwise the chip is erased: the boot-time sanitization in main()
 	 * supplies defaults */
-	pr->active_sector = 0;		// so the first save targets sector 1
-	pr->sequence = 0;
 }
 
 int preference_writer_save(PreferenceWriter *pr){
 	/* Write the RAM config to the sector NOT holding the newest valid block.
-	 * The sector erase stalls the whole CPU for up to ~2 s - the caller
+	 * The sector erase stalls the whole CPU for up to ~0.5 s - the caller
 	 * (save_preferences in fsm.c) kicks the watchdog first and only runs
 	 * from the main loop, in states where the gate drive is off. */
 	int target = !pr->active_sector;
@@ -124,7 +159,7 @@ int preference_writer_save(PreferenceWriter *pr){
 
 	/* Verify what actually landed in flash before pointing at it */
 	uint32_t check_seq;
-	if(!block_valid(target, &check_seq) || (check_seq != sequence)){return 0;}
+	if(!block_valid(base, &check_seq) || (check_seq != sequence)){return 0;}
 	pr->active_sector = target;
 	pr->sequence = sequence;
 	return 1;

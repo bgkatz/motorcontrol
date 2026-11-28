@@ -61,8 +61,12 @@ _Min_Stack_Size = 0x400 ;	/* required amount of stack */
 /* Memories definition */
 MEMORY
 {
-  RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 128K
-  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 512K
+  /* The application runs from the main image slot (sector 5), behind the
+     CAN bootloader.  The whole flash map is in
+     bootloader/port/stm32f446/port_map.h.  The first 16 bytes of RAM hold
+     the request word passed to the bootloader across a reset. */
+  RAM    (xrw)    : ORIGIN = 0x20000010,   LENGTH = 128K - 16
+  FLASH    (rx)    : ORIGIN = 0x8020000,   LENGTH = 128K
 }
 
 /* Sections */
@@ -73,6 +77,8 @@ SECTIONS
   {
     . = ALIGN(4);
     KEEP(*(.isr_vector)) /* Startup code */
+    . = 0x200;           /* BOOT_HDR_OFFSET: the bootloader looks for the image header here */
+    KEEP(*(.image_header))
     . = ALIGN(4);
   } >FLASH
 

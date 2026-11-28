@@ -4,9 +4,16 @@
 # the GNU Arm Embedded Toolchain (arm-none-eabi-gcc) and make.
 #
 # Targets:
-#   make [all]    - build build/motorcontrol.elf/.bin/.hex
-#   make clean    - remove the build directory
-#   make flash    - flash over ST-Link (requires STM32_Programmer_CLI or st-flash on PATH)
+#   make [all]    - build the application and the CAN bootloader:
+#                     build/motorcontrol.bin   application image, size/CRC stamped: the file
+#                                              to send over CAN (tools/can_flash.py)
+#                     build/motorcontrol.hex   bootloader + application, for a first flash over ST-Link
+#                     build/motorcontrol.elf   application only (debugging)
+#   make flash    - flash bootloader + application over ST-Link (STM32_Programmer_CLI or st-flash on PATH)
+#   make test     - run the bootloader's fault-injection tests on the PC (needs a host C compiler)
+#   make clean    - remove the build directories
+#
+# Needs python3 (image stamping).  The flash map is in bootloader/port/stm32f446/port_map.h
 ######################################
 
 TARGET = motorcontrol
@@ -86,6 +93,10 @@ LDFLAGS = $(MCU) -specs=nano.specs -u _printf_float -T$(LDSCRIPT) $(LIBS) \
 ######################################
 # build rules
 ######################################
+BOOTLOADER = bootloader/build/bootloader.bin
+BOOTLOADER_ADDR = 0x08000000
+APP_ADDR = 0x08020000
+
 all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
 
 # list of objects (flattened into build dir; source basenames are unique)
@@ -104,11 +115,19 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
 	$(SZ) $@
 
-$(BUILD_DIR)/%.hex: $(BUILD_DIR)/%.elf
-	$(CP) -O ihex $< $@
+# Application image: raw binary out of the linker, then size and CRC filled
+# into its header so the bootloader can verify it
+$(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf tools/fw_image.py
+	$(CP) -O binary -S $< $(BUILD_DIR)/$(TARGET).unstamped.bin
+	python3 tools/fw_image.py stamp $(BUILD_DIR)/$(TARGET).unstamped.bin $@
 
-$(BUILD_DIR)/%.bin: $(BUILD_DIR)/%.elf
-	$(CP) -O binary -S $< $@
+# Bootloader + application in one file, for flashing a board over ST-Link.
+# Only the sectors these two occupy are touched, so stored config survives
+$(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).bin $(BOOTLOADER)
+	python3 tools/fw_image.py hex $@ $(BOOTLOADER_ADDR)=$(BOOTLOADER) $(APP_ADDR)=$(BUILD_DIR)/$(TARGET).bin
+
+$(BOOTLOADER): FORCE
+	$(MAKE) -C bootloader $(if $(GCC_PATH),GCC_PATH=$(GCC_PATH))
 
 $(BUILD_DIR)/%.list: $(BUILD_DIR)/%.elf
 	$(OD) -h -S $< > $@
@@ -119,13 +138,19 @@ $(BUILD_DIR):
 ######################################
 # flash (pick whichever tool you have)
 ######################################
-flash: $(BUILD_DIR)/$(TARGET).elf
-	@STM32_Programmer_CLI -c port=SWD -w $(BUILD_DIR)/$(TARGET).elf -v -rst 2>/dev/null || \
-	st-flash --reset write $(BUILD_DIR)/$(TARGET).bin 0x8000000
+flash: all
+	@STM32_Programmer_CLI -c port=SWD -w $(BUILD_DIR)/$(TARGET).hex -v -rst 2>/dev/null || \
+	(st-flash write $(BOOTLOADER) $(BOOTLOADER_ADDR) && st-flash --reset write $(BUILD_DIR)/$(TARGET).bin $(APP_ADDR))
+
+test:
+	$(MAKE) -C bootloader sim
+	python3 tools/test_bootloader.py
 
 clean:
 	rm -rf $(BUILD_DIR)
+	$(MAKE) -C bootloader clean
 
 -include $(wildcard $(BUILD_DIR)/*.d)
 
-.PHONY: all clean flash
+FORCE:
+.PHONY: all clean flash test FORCE

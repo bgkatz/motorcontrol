@@ -17,6 +17,7 @@
 #include "math_ops.h"
 #include "position_sensor.h"
 #include "drv8323.h"
+#include "bootloader_if.h"
 
  static void save_preferences(void);
 
@@ -373,7 +374,7 @@
 
  static void save_preferences(void){
 	 /* Write settings to flash.  Erasing a config sector stalls the whole
-	  * CPU (including the commutation interrupt) for up to ~2 seconds, so this
+	  * CPU (including the commutation interrupt) for up to ~0.5 seconds, so this
 	  * must only be called from the main loop, in states where the gate drive
 	  * is off.  Kick the watchdog first so the stall can't trip it. */
 	 IWDG->KR = 0xAAAA;
@@ -417,6 +418,23 @@
 			 M_ZERO = comm_encoder.count;
 			 save_preferences();
 			 printf("\n\r  Saved new zero position:  %d\n\r\n\r", M_ZERO);
+		 }
+	 }
+
+	 /* Restart into the CAN bootloader (requested over CAN, see can_boot_cmd).
+	  * Only from the menu, where the gate drive is already off - checked again
+	  * here in case the state changed since the request */
+	 if(fsmstate->bootloader_pending){
+		 fsmstate->bootloader_pending = 0;
+		 if((fsmstate->state == MENU_MODE) && (fsmstate->next_state == MENU_MODE)){
+			 printf("\n\r  Restarting into the CAN bootloader for a firmware update\n\r");
+			 HAL_Delay(5);		// let the CAN acknowledgement out
+			 __disable_irq();
+			 fault_shutdown();
+			 volatile uint32_t *request = (volatile uint32_t *)BOOT_REQ_ADDR;
+			 request[0] = BOOT_REQ_STAY;		// RAM survives the reset; the bootloader reads this
+			 request[1] = ~BOOT_REQ_STAY;
+			 NVIC_SystemReset();
 		 }
 	 }
 
