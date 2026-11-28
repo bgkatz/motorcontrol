@@ -188,6 +188,20 @@ Alternative: ST-Link only the bootloader. With no valid app the node sits in upd
 
 Boards already in service: the same single ST-Link flash, using a sector-erase write rather than a mass erase so the stored config survives. No option-byte changes are needed.
 
-## Open questions
+## Proposed layout (pending confirmation)
 
-1. Are the d/q tables compile-time constants (part of the firmware image) or per-motor data that must survive a firmware update (config)? This picks the layout: firmware tables favour Layout 2; large per-motor tables don't fit Layout 2's 16 KB config sectors.
+The d/q tables are compile-time constants today (two 41 x 41 float tables, 13.4 KB) and may become updateable parameters later. This layout handles both without the bootloader ever needing to change:
+
+| Sector | Address | Size | Use |
+|---|---|---|---|
+| 0-1 | `0x08000000` | 32 KB | bootloader |
+| 2 / 3 | `0x08008000` / `0x0800C000` | 16 KB each | config A / config B |
+| 4 | `0x08010000` | 64 KB | reserved: future table storage |
+| 5 | `0x08020000` | 128 KB | main slot (app runs here) |
+| 6 | `0x08040000` | 128 KB | staging slot |
+| 7 | `0x08060000` | 128 KB | reserved: future table storage |
+
+- Firmware limit 128 KB: about 71 KB with the tables compiled in, leaving 57 KB.
+- If the tables become parameters they go in sectors 4 and 7 as a second ping-pong pair (64 KB capacity), separate from the small config so changing a setup value doesn't rewrite the tables. That is an app-only change; the bootloader knows only the main slot, the staging slot, and where to read the node ID.
+- The alternative of giving the firmware sectors 4-5 (192 KB) leaves only the 16 KB config sectors for future tables: two 41 x 41 float tables plus today's config is 14.7 KB, which fits with ~1.6 KB spare.
+- Existing boards: the new firmware imports the old config from sector 6/7 on first boot and re-saves it to sectors 2/3, before sector 6 is ever used for staging.
