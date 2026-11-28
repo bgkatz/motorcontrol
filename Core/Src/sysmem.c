@@ -48,6 +48,7 @@
 
 /* Includes */
 #include <errno.h>
+#include <sys/types.h>	/* caddr_t - newer newlib no longer pulls it in via stdio.h */
 #include <stdio.h>
 
 /* Variables */
