@@ -84,7 +84,12 @@ void HAL_UART_MspInit(UART_HandleTypeDef* uartHandle)
     HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);
     HAL_NVIC_EnableIRQ(USART2_IRQn);
   /* USER CODE BEGIN USART2_MspInit 1 */
-
+    /* Pull-up on RX so an unconnected or broken RX wire reads as an idle line.
+     * Left floating, noise decodes as random bytes - and the menu acts on
+     * single keystrokes ('c' starts calibration, 'm' motor mode) */
+    GPIO_InitStruct.Pin = USART_RX_Pin;
+    GPIO_InitStruct.Pull = GPIO_PULLUP;
+    HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
   /* USER CODE END USART2_MspInit 1 */
   }
 }
