@@ -16,6 +16,14 @@ the bootloader is installed - see [docs/can_bootloader.md](docs/can_bootloader.m
 
     python3 tools/can_flash.py --channel /dev/ttyACM0 flash --id 1 build/motorcontrol.bin
 
+**Upgrading a board from firmware older than 2.1:** flash `build/motorcontrol.hex`
+(bootloader + application) once, over ST-Link: `make flash`, or drag and drop the
+`.hex` onto the ST-Link drive with current ST-Link firmware.  Stored calibration
+and settings are kept.  Flashing only the application (e.g. from Cube IDE) is not
+enough on such a board: the application now runs at 0x08020000 behind the
+bootloader, and the old firmware at the start of flash would keep running.
+Downgrading to pre-2.1 firmware is not supported.
+
 Also still builds with ST's Cube IDE:
 https://www.st.com/en/development-tools/stm32cubeide.html
 
