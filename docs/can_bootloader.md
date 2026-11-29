@@ -2,7 +2,7 @@
 
 A small bootloader lives at the start of flash and can replace the application over the CAN bus, one node at a time, addressed by the node's normal CAN ID. Stored parameters are not touched by an update.
 
-**Status: builds cleanly and passes its PC simulation tests; not yet run on hardware.** See [Bench testing](#bench-testing) for what still needs checking on a real board.
+**Status: bench-tested on one board (STM32F446, CANable/slcan on Windows), all 12 steps of [Bench testing](#bench-testing), with two nodes on the bus.** Updating one node didn't reset the other, and didn't disturb it while it ran its motor. The only visible effect was about 2% of the running node's telemetry replies being dropped: the application sends without automatic retransmission, so a reply that loses arbitration to the update traffic is lost, while its commands still arrive. Interruptions were tested with SWD resets at chosen points and with real supply cuts. A real cut during a download came back on the old firmware. A real cut timed to land during the install came back on the new firmware, though the timing data can't prove the cut fell inside the ~1.4 s install rather than just after it. After a supply cut the board kept running for 1.9–3 s on its bus capacitance.
 
 ## Using it
 
@@ -26,6 +26,8 @@ python3 tools/can_flash.py --channel /dev/ttyACM0 flash --id 1 build/motorcontro
 `make flash` writes `build/motorcontrol.hex`, which holds the bootloader and the application. That is the whole procedure for a new board; it then starts with default parameters (CAN ID 1), as before.
 
 Boards already in service take the same single flash. Their stored parameters are kept, provided the programmer erases only the sectors it writes (the default for both `STM32_Programmer_CLI -w` and `st-flash write`) — **do not mass-erase**. On its first boot the new firmware copies the parameters to their new location and prints `Stored config moved to its new flash location` on the serial console.
+
+**Drag-and-drop flashing (the ST-Link's mass-storage drive):** copy `build/motorcontrol.hex` onto the drive. With current ST-Link firmware (tested with V2J46M33) this programs only the sectors the `.hex` covers, and the config survived. Older ST-Link firmware (e.g. V2J22) only accepts a `.bin` written from `0x08000000`. A combined `.bin` would have to fill sectors 2–4 in between, overwriting a migrated board's config, so update the ST-Link first (ST's ST-LinkUpgrade utility) rather than dropping a `.bin`.
 
 Alternatively flash only `bootloader/build/bootloader.bin` at `0x08000000`. With no application the node waits in update mode at ID 1 (LED blinking at 5 Hz) and the application can be sent over CAN. Fresh boards all answer at ID 1, so do this with one fresh board on the bus at a time.
 
@@ -167,4 +169,6 @@ In rough order, with a serial console attached:
 11. **Gate drive.** With a scope or DMM on the DRV8323 ENABLE pin, confirm it stays low throughout bootloader operation.
 12. **Debugger.** Flash and run `motorcontrol.elf` from CubeIDE.
 
-Things worth watching because they could not be verified here: CAN bit timing against the adapter (the bootloader runs the CAN clock from a 168 MHz PLL setting, the application from 180 MHz; both give 1 Mbit/s nominal), flash erase/program on the real part, and the watchdog not tripping during the main-slot erase.
+On Windows, where `python3` is usually the Microsoft Store placeholder, build with `make PYTHON=python`.
+
+Things that were open before the bench test, now confirmed on hardware: CAN bit timing against the adapter (the bootloader runs the CAN clock from a 168 MHz PLL setting, the application from 180 MHz; both give 1 Mbit/s nominal), flash erase/program on the real part, and the watchdog not tripping during the main-slot erase.

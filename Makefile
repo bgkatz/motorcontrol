@@ -13,7 +13,7 @@
 #   make test     - run the bootloader's fault-injection tests on the PC (needs a host C compiler)
 #   make clean    - remove the build directories
 #
-# Needs python3 (image stamping).  The flash map is in bootloader/port/stm32f446/port_map.h
+# Needs python3 (image stamping); override with e.g. `make PYTHON=python` where python3 isn't the right command (Windows).  The flash map is in bootloader/port/stm32f446/port_map.h
 ######################################
 
 TARGET = motorcontrol
@@ -93,6 +93,7 @@ LDFLAGS = $(MCU) -specs=nano.specs -u _printf_float -T$(LDSCRIPT) $(LIBS) \
 ######################################
 # build rules
 ######################################
+PYTHON ?= python3
 BOOTLOADER = bootloader/build/bootloader.bin
 BOOTLOADER_ADDR = 0x08000000
 APP_ADDR = 0x08020000
@@ -119,12 +120,12 @@ $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
 # into its header so the bootloader can verify it
 $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf tools/fw_image.py
 	$(CP) -O binary -S $< $(BUILD_DIR)/$(TARGET).unstamped.bin
-	python3 tools/fw_image.py stamp $(BUILD_DIR)/$(TARGET).unstamped.bin $@
+	$(PYTHON) tools/fw_image.py stamp $(BUILD_DIR)/$(TARGET).unstamped.bin $@
 
 # Bootloader + application in one file, for flashing a board over ST-Link.
 # Only the sectors these two occupy are touched, so stored config survives
 $(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).bin $(BOOTLOADER)
-	python3 tools/fw_image.py hex $@ $(BOOTLOADER_ADDR)=$(BOOTLOADER) $(APP_ADDR)=$(BUILD_DIR)/$(TARGET).bin
+	$(PYTHON) tools/fw_image.py hex $@ $(BOOTLOADER_ADDR)=$(BOOTLOADER) $(APP_ADDR)=$(BUILD_DIR)/$(TARGET).bin
 
 $(BOOTLOADER): FORCE
 	$(MAKE) -C bootloader $(if $(GCC_PATH),GCC_PATH=$(GCC_PATH))
@@ -144,7 +145,7 @@ flash: all
 
 test:
 	$(MAKE) -C bootloader sim
-	python3 tools/test_bootloader.py
+	$(PYTHON) tools/test_bootloader.py
 
 clean:
 	rm -rf $(BUILD_DIR)
