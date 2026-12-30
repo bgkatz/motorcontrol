@@ -29,6 +29,7 @@
 #include "platform/system.h"
 
 static DRVStruct drv;
+static int csa_gain_set;		// the amplifier gain code gate_driver_setup wrote
 
 /* ---- PWM ---- */
 void pwm_start(void){
@@ -113,6 +114,7 @@ void gate_driver_setup(float i_max){
 	drv_write_CSACR(drv, 0x0, 0x1, 0x0, CSA_GAIN_40, 0x0, 0x1, 0x1, 0x1, SEN_LVL_0_25);
 	HAL_Delay(1);
 	drv_write_CSACR(drv, 0x0, 0x1, 0x0, CSA_GAIN, 0x1, 0x0, 0x0, 0x0, SEN_LVL_0_25);
+	csa_gain_set = CSA_GAIN;
 	HAL_Delay(1);
 }
 
@@ -120,6 +122,19 @@ void gate_driver_setup_finish(void){
 	drv_write_OCPCR(drv, TRETRY_50US, DEADTIME_50NS, OCP_RETRY, OCP_DEG_8US, VDS_LVL_0_45);
 	HAL_Delay(1);
 	drv_disable_gd(drv);
+
+	/* Read the settings back.  The current scale assumes the amplifier gain
+	 * written above, and the chip powers up at 20x: if a write did not take,
+	 * every current the firmware measures is off by the ratio, limits and
+	 * fault thresholds included.  Nothing else would show it */
+	uint16_t dcr = drv_read_register(drv, DCR) & 0x7FF;
+	uint16_t hsr = drv_read_register(drv, HSR) & 0x7FF;
+	uint16_t lsr = drv_read_register(drv, LSR) & 0x7FF;
+	uint16_t ocpcr = drv_read_register(drv, OCPCR) & 0x7FF;
+	uint16_t csacr = drv_read_register(drv, CSACR) & 0x7FF;
+	int gain = (csacr >> 6) & 0x3;
+	printf("DRV8323 DCR: %03X  HSR: %03X  LSR: %03X  OCPCR: %03X  CSACR: %03X  CSA gain: %dx\r\n", dcr, hsr, lsr, ocpcr, csacr, 5 << gain);
+	if(gain != csa_gain_set){printf("!!! DRV8323 current sense gain is %dx, expected %dx - measured currents are wrong !!!\r\n", 5 << gain, 5 << csa_gain_set);}
 }
 
 void gate_enable(void){drv_enable_gd(drv);}
