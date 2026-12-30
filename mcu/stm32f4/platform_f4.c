@@ -31,6 +31,62 @@
 static DRVStruct drv;
 static int csa_gain_set;		// the amplifier gain code gate_driver_setup wrote
 
+#ifdef ADC_DIAG
+/* Bench diagnostic (make EXTRA_DEFS=-DADC_DIAG), driven from a debugger by
+ * writing this struct.  See adc_sample and pwm_set_duty */
+#define DIAG_STEPS	12
+#define DIAG_HOLD	16000		// control cycles per step; the second half is averaged
+volatile struct{
+	uint32_t at_overflow, at_underflow;		// control interrupts entered with the PWM counter counting down / up
+	uint32_t software_start;				// 1: sample again from the interrupt and use that
+	uint32_t delay_loops;					// busy-wait iterations before that sample
+	uint32_t hw_i_u, hw_i_v;				// the hardware-triggered counts of the same cycle
+	/* Open-loop voltage sweep.  Setting v_mode takes the PWM away from the
+	 * control code until the next reset: all three phases sit at duty v_mid
+	 * (no voltage across the motor) and, after sweep_go is set, step through
+	 * DIAG_STEPS voltage angles 30 degrees apart with duty amplitude v_amp
+	 * (phase voltage amplitude = v_amp * bus voltage) */
+	uint32_t v_mode;
+	float v_amp, v_mid;
+	uint32_t sweep_go;
+	uint32_t step;							// DIAG_STEPS when the sweep is done
+	uint32_t cycle;
+	float dtc[3];							// the duties applied now
+	int32_t sum_u[DIAG_STEPS], sum_v[DIAG_STEPS], sum_vbus[DIAG_STEPS];	// sums of DIAG_HOLD/2 raw samples
+	uint16_t min_u[DIAG_STEPS], max_u[DIAG_STEPS], min_v[DIAG_STEPS], max_v[DIAG_STEPS];
+} adc_diag;
+
+static const float diag_cos[DIAG_STEPS] = {1.0f, 0.8660254f, 0.5f, 0.0f, -0.5f, -0.8660254f, -1.0f, -0.8660254f, -0.5f, 0.0f, 0.5f, 0.8660254f};
+
+static void diag_sweep(const AdcSample *sample){
+	float amp = adc_diag.v_amp, mid = adc_diag.v_mid;
+	if(!(amp >= 0.0f) || (amp > 0.25f)){amp = 0.0f;}			// also catches NaN
+	if(!(mid >= 0.25f) || (mid > 0.7f)){mid = 0.47f;}
+	uint32_t k = adc_diag.step;
+	if(adc_diag.sweep_go && (k < DIAG_STEPS)){
+		if(adc_diag.cycle == 0){
+			adc_diag.sum_u[k] = 0; adc_diag.sum_v[k] = 0; adc_diag.sum_vbus[k] = 0;
+			adc_diag.min_u[k] = 0xFFFF; adc_diag.max_u[k] = 0; adc_diag.min_v[k] = 0xFFFF; adc_diag.max_v[k] = 0;
+		}
+		if(adc_diag.cycle >= DIAG_HOLD/2){
+			adc_diag.sum_u[k] += sample->i_u; adc_diag.sum_v[k] += sample->i_v; adc_diag.sum_vbus[k] += sample->v_bus;
+			if(sample->i_u < adc_diag.min_u[k]){adc_diag.min_u[k] = sample->i_u;}
+			if(sample->i_u > adc_diag.max_u[k]){adc_diag.max_u[k] = sample->i_u;}
+			if(sample->i_v < adc_diag.min_v[k]){adc_diag.min_v[k] = sample->i_v;}
+			if(sample->i_v > adc_diag.max_v[k]){adc_diag.max_v[k] = sample->i_v;}
+		}
+		adc_diag.dtc[0] = mid + amp*diag_cos[k];					// angle k*30 degrees
+		adc_diag.dtc[1] = mid + amp*diag_cos[(k + 8) % DIAG_STEPS];	// -120 degrees
+		adc_diag.dtc[2] = mid + amp*diag_cos[(k + 4) % DIAG_STEPS];	// +120 degrees
+		if(++adc_diag.cycle >= DIAG_HOLD){adc_diag.cycle = 0; adc_diag.step = k + 1;}
+	}
+	else{
+		adc_diag.dtc[0] = mid; adc_diag.dtc[1] = mid; adc_diag.dtc[2] = mid;
+		if(!adc_diag.sweep_go){adc_diag.step = 0; adc_diag.cycle = 0;}	// clearing sweep_go re-arms
+	}
+}
+#endif
+
 /* ---- PWM ---- */
 void pwm_start(void){
 	/* Turn on ADCs.  Injected conversions on all three are triggered by the
@@ -45,6 +101,9 @@ void pwm_start(void){
 }
 
 void pwm_set_duty(float dtc_u, float dtc_v, float dtc_w){
+#ifdef ADC_DIAG
+	if(adc_diag.v_mode){dtc_u = adc_diag.dtc[0]; dtc_v = adc_diag.dtc[1]; dtc_w = adc_diag.dtc[2];}
+#endif
 	/* Invert duty cycle if that's how hardware is configured */
 	if(INVERT_DTC){
 		dtc_u = 1.0f - dtc_u;
@@ -57,14 +116,6 @@ void pwm_set_duty(float dtc_u, float dtc_v, float dtc_w){
 }
 
 /* ---- ADC ---- */
-#ifdef ADC_DIAG
-volatile struct{
-	uint32_t at_overflow, at_underflow;		// control interrupts entered with the PWM counter counting down / up
-	uint32_t software_start;				// set to 1: sample again from the interrupt and use that
-	uint32_t delay_loops;					// busy-wait iterations before that sample
-	uint32_t hw_i_u, hw_i_v;				// the hardware-triggered counts of the same cycle
-} adc_diag;
-#endif
 void adc_sample(AdcSample *sample){
 	/* The conversions are hardware-triggered by the PWM timer update event,
 	 * in the middle of the low-side conduction window - the same event that
@@ -93,6 +144,12 @@ void adc_sample(AdcSample *sample){
 	sample->i_u = ADC_CH_IA.Instance->JDR1;
 	sample->i_v = ADC_CH_IB.Instance->JDR1;
 	sample->v_bus = ADC_CH_VBUS.Instance->JDR1;
+#ifdef ADC_DIAG
+	static int v_mode_latched;
+	if(adc_diag.v_mode){v_mode_latched = 1;}
+	adc_diag.v_mode = v_mode_latched;			// stays on until a reset
+	if(v_mode_latched){diag_sweep(sample);}
+#endif
 }
 
 float adc_current_scale(float i_max){
