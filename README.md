@@ -8,7 +8,7 @@ To build from the command line, install the GNU Arm Embedded Toolchain (arm-none
     make            # builds the application and the CAN bootloader
     make DEBUG=1    # -Og/-g3 debug build
     make flash      # flash bootloader + application over ST-Link (STM32_Programmer_CLI or st-flash)
-    make test       # bootloader tests on the PC
+    make test       # PC tests: bootloader, and the control firmware against its recorded reference
     make clean
 
 The build also needs python3.  Firmware can be updated over the CAN bus once

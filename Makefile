@@ -10,7 +10,9 @@
 #                     build/motorcontrol.hex   bootloader + application, for a first flash over ST-Link
 #                     build/motorcontrol.elf   application only (debugging)
 #   make flash    - flash bootloader + application over ST-Link (STM32_Programmer_CLI or st-flash on PATH)
-#   make test     - run the bootloader's fault-injection tests on the PC (needs a host C compiler)
+#   make test     - run the PC tests (needs a host C compiler): the bootloader's fault-injection
+#                   tests, and the control firmware against its recorded reference (sim/)
+#   make sim      - build the control firmware for the PC: build/sim/control_sim
 #   make clean    - remove the build directories
 #
 # Needs python3 (image stamping); override with e.g. `make PYTHON=python` where python3 isn't the right command (Windows).  The flash map is in bootloader/port/stm32f446/port_map.h
@@ -143,9 +145,24 @@ flash: all
 	@STM32_Programmer_CLI -c port=SWD -w $(BUILD_DIR)/$(TARGET).hex -v -rst 2>/dev/null || \
 	(st-flash write $(BOOTLOADER) $(BOOTLOADER_ADDR) && st-flash --reset write $(BUILD_DIR)/$(TARGET).bin $(APP_ADDR))
 
-test:
+######################################
+# PC tests
+######################################
+# The control sources built unmodified for the PC, against fake peripherals
+# (sim/stubs) and a motor model (sim/control_sim.c).  -ffp-contract=off keeps
+# the compiler from fusing multiply-adds, so every host computes the same bits
+HOST_CC ?= cc
+SIM_SOURCES = $(addprefix Core/Src/,math_ops.c foc.c position_sensor.c can.c fsm.c calibration.c stm32f4xx_it.c) sim/control_sim.c
+
+sim: $(BUILD_DIR)/sim/control_sim
+$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard Core/Inc/*.h sim/*.h sim/stubs/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
+	mkdir -p $(BUILD_DIR)/sim
+	$(HOST_CC) -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -Isim/stubs -ICore/Inc $(SIM_SOURCES) -lm -o $@
+
+test: sim
 	$(MAKE) -C bootloader sim
 	$(PYTHON) tools/test_bootloader.py
+	$(PYTHON) tools/test_control.py
 
 clean:
 	rm -rf $(BUILD_DIR)
@@ -154,4 +171,4 @@ clean:
 -include $(wildcard $(BUILD_DIR)/*.d)
 
 FORCE:
-.PHONY: all clean flash test FORCE
+.PHONY: all clean flash test sim FORCE
