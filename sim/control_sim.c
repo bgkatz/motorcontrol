@@ -222,18 +222,6 @@ int nvm_config_write(int slot, const uint32_t *words, int n){
 	return 1;
 }
 
-static uint32_t crc_word(uint32_t crc, uint32_t w){
-	crc ^= w;
-	for(int i = 0; i < 32; i++){crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04C11DB7u) : (crc << 1);}
-	return crc;
-}
-
-uint32_t nvm_crc32(uint32_t first, const uint32_t *words, int n){
-	uint32_t crc = crc_word(0xFFFFFFFFu, first);
-	for(int i = 0; i < n; i++){crc = crc_word(crc, words[i]);}
-	return crc;
-}
-
 void watchdog_kick(void){}
 int system_reset_was_watchdog(void){return 0;}
 void system_start(void){}

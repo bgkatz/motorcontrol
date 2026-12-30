@@ -219,15 +219,6 @@ int nvm_config_write(int slot, const uint32_t *words, int n){
 	return 1;
 }
 
-uint32_t nvm_crc32(uint32_t first, const uint32_t *words, int n){
-	/* Hardware CRC unit (fixed CRC-32 polynomial, word-wise) */
-	RCC->AHB1ENR |= RCC_AHB1ENR_CRCEN;
-	CRC->CR = CRC_CR_RESET;
-	CRC->DR = first;
-	for(int i = 0; i < n; i++){CRC->DR = words[i];}
-	return CRC->DR;
-}
-
 /* ---- System ---- */
 void watchdog_kick(void){IWDG->KR = 0xAAAA;}
 

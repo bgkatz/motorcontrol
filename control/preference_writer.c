@@ -31,10 +31,29 @@
 
 static uint32_t block[OFFS_PAYLOAD + N_PAYLOAD_WORDS];	// a block being assembled for a save
 
+/* The block CRC is the one the STM32F4's CRC unit computes (CRC-32
+ * 0x04C11DB7, a word at a time, MSB first, no reflection, no final XOR),
+ * over the sequence word and the payload.  That fixes the stored format, and
+ * the bootloader checks it the same way (boot_crc_stm32).  It is computed in
+ * software: it runs only at boot and on a save, and the hardware unit drops
+ * a word written in the instruction after its reset, so whether a block
+ * validated depended on what code the compiler put between the two */
+static uint32_t crc_word(uint32_t crc, uint32_t w){
+	crc ^= w;
+	for(int i = 0; i < 32; i++){crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04C11DB7u) : (crc << 1);}
+	return crc;
+}
+
+static uint32_t block_crc(uint32_t sequence, const uint32_t *payload){
+	uint32_t crc = crc_word(0xFFFFFFFFu, sequence);
+	for(int i = 0; i < N_PAYLOAD_WORDS; i++){crc = crc_word(crc, payload[i]);}
+	return crc;
+}
+
 static int block_valid(const uint32_t *b, uint32_t *sequence){
 	if(b[OFFS_MAGIC] != CONFIG_MAGIC){return 0;}
 	if(b[OFFS_VERSION] != CONFIG_VERSION){return 0;}
-	if(nvm_crc32(b[OFFS_SEQUENCE], &b[OFFS_PAYLOAD], N_PAYLOAD_WORDS) != b[OFFS_CRC]){return 0;}
+	if(block_crc(b[OFFS_SEQUENCE], &b[OFFS_PAYLOAD]) != b[OFFS_CRC]){return 0;}
 	*sequence = b[OFFS_SEQUENCE];
 	return 1;
 }
@@ -118,7 +137,7 @@ int preference_writer_save(PreferenceWriter *pr){
 	block[OFFS_SEQUENCE] = sequence;
 	for(int i = 0; i < N_INT_REG; i++){block[OFFS_PAYLOAD + i] = (uint32_t)__int_reg[i];}
 	memcpy(&block[OFFS_PAYLOAD + N_INT_REG], __float_reg, N_FLOAT_REG*sizeof(float));
-	block[OFFS_CRC] = nvm_crc32(sequence, &block[OFFS_PAYLOAD], N_PAYLOAD_WORDS);
+	block[OFFS_CRC] = block_crc(sequence, &block[OFFS_PAYLOAD]);
 	if(!nvm_config_write(target, block, OFFS_PAYLOAD + N_PAYLOAD_WORDS)){return 0;}
 
 	/* Verify what actually landed in flash before pointing at it */

@@ -21,9 +21,4 @@ const uint32_t *nvm_old_config(int slot);
  * from the main loop, with the gate drive off and the watchdog just kicked */
 int nvm_config_write(int slot, const uint32_t *words, int n);
 
-/* The CRC of the config block: the STM32 CRC unit's CRC-32 (word-wise, MSB
- * first, polynomial 0x04C11DB7, initial value 0xFFFFFFFF) over `first`
- * followed by n words.  The bootloader computes the same in software */
-uint32_t nvm_crc32(uint32_t first, const uint32_t *words, int n);
-
 #endif
