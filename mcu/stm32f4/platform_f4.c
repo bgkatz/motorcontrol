@@ -57,6 +57,14 @@ void pwm_set_duty(float dtc_u, float dtc_v, float dtc_w){
 }
 
 /* ---- ADC ---- */
+#ifdef ADC_DIAG
+volatile struct{
+	uint32_t at_overflow, at_underflow;		// control interrupts entered with the PWM counter counting down / up
+	uint32_t software_start;				// set to 1: sample again from the interrupt and use that
+	uint32_t delay_loops;					// busy-wait iterations before that sample
+	uint32_t hw_i_u, hw_i_v;				// the hardware-triggered counts of the same cycle
+} adc_diag;
+#endif
 void adc_sample(AdcSample *sample){
 	/* The conversions are hardware-triggered by the PWM timer update event,
 	 * in the middle of the low-side conduction window - the same event that
@@ -65,6 +73,23 @@ void adc_sample(AdcSample *sample){
 	 * misconfiguration), the watchdog resets the chip. */
 	while(!__HAL_ADC_GET_FLAG(&ADC_CH_MAIN, ADC_FLAG_JEOC)){;}
 	__HAL_ADC_CLEAR_FLAG(&ADC_CH_MAIN, ADC_FLAG_JEOC);
+#ifdef ADC_DIAG
+	/* Bench diagnostic (make EXTRA_DEFS=-DADC_DIAG), driven from a debugger:
+	 * counts which end of the PWM counter the interrupt runs at, and can
+	 * replace the hardware-triggered sample with one started here, a
+	 * settable delay later - which walks the sampling instant through the
+	 * PWM cycle to see where in it the amplifier outputs are valid */
+	if(TIM_PWM_INSTANCE->CR1 & TIM_CR1_DIR){adc_diag.at_overflow++;}
+	else{adc_diag.at_underflow++;}
+	adc_diag.hw_i_u = ADC_CH_IA.Instance->JDR1;
+	adc_diag.hw_i_v = ADC_CH_IB.Instance->JDR1;
+	if(adc_diag.software_start){
+		for(volatile uint32_t i = 0; i < adc_diag.delay_loops; i++){;}
+		ADC_CH_MAIN.Instance->CR2 |= ADC_CR2_JSWSTART;
+		while(!__HAL_ADC_GET_FLAG(&ADC_CH_MAIN, ADC_FLAG_JEOC)){;}
+		__HAL_ADC_CLEAR_FLAG(&ADC_CH_MAIN, ADC_FLAG_JEOC);
+	}
+#endif
 	sample->i_u = ADC_CH_IA.Instance->JDR1;
 	sample->i_v = ADC_CH_IB.Instance->JDR1;
 	sample->v_bus = ADC_CH_VBUS.Instance->JDR1;

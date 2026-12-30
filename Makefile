@@ -90,7 +90,7 @@ C_INCLUDES = \
 -IDrivers/CMSIS/Include
 
 ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections
-CFLAGS  = $(MCU) $(C_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
+CFLAGS  = $(MCU) $(C_DEFS) $(EXTRA_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
 
 # generate dependency information
 CFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"
