@@ -6,18 +6,17 @@
  */
 
 #include "fsm.h"
-#include "usart.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include "user_config.h"
-#include "hw_config.h"
+#include "board.h"
 #include "structs.h"
 #include "foc.h"
 #include "math_ops.h"
 #include "position_sensor.h"
-#include "drv8323.h"
-#include "bootloader_if.h"
+#include "platform/gate_driver.h"
+#include "platform/system.h"
 
  static void save_preferences(void);
 
@@ -108,19 +107,19 @@
 			case MOTOR_MODE:
 
 				//printf("Entering Motor Mode\r\n");
-				HAL_GPIO_WritePin(LED, GPIO_PIN_SET );
+				led_set(1);
 				reset_foc(&controller);
-				drv_enable_gd(drv);
+				gate_enable();
 				controller.gate_drive_enabled = 1;
 				break;
 			case FAULT_MODE:
 				/* Make sure the gate drive is off no matter what state we
 				 * faulted out of, and report through the main loop */
-				drv_disable_gd(drv);
+				gate_disable();
 				controller.gate_drive_enabled = 0;
 				reset_foc(&controller);
 				zero_commands(&controller);
-				HAL_GPIO_WritePin(LED, GPIO_PIN_RESET );
+				led_set(0);
 				fsmstate->print_pending = 1;
 				break;
 			case CALIBRATION_MODE:
@@ -134,7 +133,7 @@
 				comm_encoder_cal.sample_count = 0;	// so the main loop doesn't stream samples left over from a previous calibration
 				comm_encoder.e_zero = 0;
 				memset(&comm_encoder.offset_lut, 0, sizeof(comm_encoder.offset_lut));
-				drv_enable_gd(drv);
+				gate_enable();
 				controller.gate_drive_enabled = 1;
 				break;
 
@@ -162,17 +161,17 @@
 				/* Don't stop commutating if there are high currents or FW happening */
 				//if( (fabs(controller.i_q_filt)<1.0f) && (fabs(controller.i_d_filt)<1.0f) ){
 					fsmstate->ready = 1;
-					drv_disable_gd(drv);
+					gate_disable();
 					controller.gate_drive_enabled = 0;
 					reset_foc(&controller);
 					//printf("Leaving Motor Mode\r\n");
-					HAL_GPIO_WritePin(LED, GPIO_PIN_RESET );
+					led_set(0);
 				//}
 				zero_commands(&controller);		// Set commands to zero
 				break;
 			case CALIBRATION_MODE:
 				//printf("Exiting Calibration Mode\r\n");
-				drv_disable_gd(drv);
+				gate_disable();
 				controller.gate_drive_enabled = 0;
 				fsmstate->ready = 1;
 				break;
@@ -377,11 +376,11 @@
 	  * CPU (including the commutation interrupt) for up to ~0.5 seconds, so this
 	  * must only be called from the main loop, in states where the gate drive
 	  * is off.  Kick the watchdog first so the stall can't trip it. */
-	 IWDG->KR = 0xAAAA;
+	 watchdog_kick();
 	 if(!preference_writer_save(&prefs)){
 		 printf("\n\r!!! Preference save failed - config unchanged in flash !!!\r\n");
 	 }
-	 IWDG->KR = 0xAAAA;
+	 watchdog_kick();
  }
 
  void run_fsm_slow(FSMStruct * fsmstate){
@@ -428,13 +427,8 @@
 		 fsmstate->bootloader_pending = 0;
 		 if((fsmstate->state == MENU_MODE) && (fsmstate->next_state == MENU_MODE)){
 			 printf("\n\r  Restarting into the CAN bootloader for a firmware update\n\r");
-			 HAL_Delay(5);		// let the CAN acknowledgement out
-			 __disable_irq();
-			 fault_shutdown();
-			 volatile uint32_t *request = (volatile uint32_t *)BOOT_REQ_ADDR;
-			 request[0] = BOOT_REQ_STAY;		// RAM survives the reset; the bootloader reads this
-			 request[1] = ~BOOT_REQ_STAY;
-			 NVIC_SystemReset();
+			 delay_ms(5);		// let the CAN acknowledgement out
+			 system_enter_bootloader();	// power stage off, then reset.  Does not return
 		 }
 	 }
 
@@ -450,7 +444,7 @@
 		  * in the ISR disables the gate drive), then save the results to flash */
 		 if(comm_encoder_cal.done_ordering && comm_encoder_cal.done_cal){
 			 update_fsm(fsmstate, MENU_CMD);
-			 HAL_Delay(1);		// a few commutation cycles, so the transition has happened
+			 delay_ms(1);		// a few commutation cycles, so the transition has happened
 			 E_ZERO = comm_encoder_cal.ezero;
 			 memcpy(&comm_encoder.offset_lut, comm_encoder_cal.lut_arr, sizeof(comm_encoder.offset_lut));
 			 memcpy(&ENCODER_LUT, comm_encoder_cal.lut_arr, sizeof(comm_encoder_cal.lut_arr));

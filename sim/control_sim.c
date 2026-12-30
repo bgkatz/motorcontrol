@@ -1,21 +1,28 @@
 /*
  * control_sim.c
  *
- * Runs the control firmware on a PC: the real control interrupt, state
- * machine, FOC, encoder math, calibration and CAN protocol sources, compiled
- * unmodified against fake peripherals (sim/stubs) and a simple motor model.
+ * Runs the control firmware on a PC: everything in control/ - the control
+ * interrupt, state machine, FOC, encoder math, calibration, CAN protocol and
+ * config storage - linked against the implementation of the platform/
+ * interfaces in this file and a simple motor model.
  *
  * The program runs a fixed list of scenarios and prints what the firmware
  * did, one record per line, floats as their float32 bit patterns.  That
  * output is compared against sim/control_reference.txt by
- * tools/test_control.py (`make test`).  The reference was recorded from the
- * firmware as it was before the hardware/control split, so a refactor that
- * is meant to change no behaviour must reproduce it bit for bit.
+ * tools/test_control.py (`make test`).  The reference was first recorded
+ * from the firmware as it was before the hardware/control split, so a
+ * refactor that is meant to change no behaviour must reproduce it bit for
+ * bit.
  *
- * What this does NOT cover: anything in the ST HAL or the register-level
- * setup (clocks, ADC triggering, timer configuration, flash), and timing.
- * The motor model only has to be self-consistent - it is here to exercise the
- * code with realistic signals, not to predict the bench.
+ * The platform implementation here stands in for the F446 board's
+ * (mcu/stm32f4/platform_f4.c), down to how a duty cycle becomes a timer
+ * compare value, and takes its constants from that board's board.h.
+ *
+ * What this does NOT cover: the real platform implementations and the
+ * register-level setup under them (clocks, ADC triggering, timer
+ * configuration, flash, gate driver), and timing.  The motor model only has
+ * to be self-consistent - it is here to exercise the code with realistic
+ * signals, not to predict the bench.
  *
  * Everything outside the firmware is computed with + - * / and floor only
  * (no libm sin/cos), and the build disables floating-point contraction, so
@@ -26,28 +33,21 @@
 #include <string.h>
 #include <math.h>
 
-#include "main.h"
+#include "app.h"
 #include "structs.h"
-#include "stm32f4xx_it.h"
-#include "usart.h"
 #include "math_ops.h"
-#include "hw_config.h"
+#include "board.h"
 #include "user_config.h"
+#include "version.h"
+#include "platform/pwm.h"
+#include "platform/adc.h"
+#include "platform/encoder.h"
+#include "platform/gate_driver.h"
+#include "platform/can_bus.h"
+#include "platform/nvm.h"
+#include "platform/system.h"
 
-/* ------------------------------------------------------------------------
- * The globals main.c defines on the target
- * ---------------------------------------------------------------------- */
-float __float_reg[64];
-int __int_reg[256];
-PreferenceWriter prefs;
-ControllerStruct controller;
-ObserverStruct observer;
-FSMStruct state;
-EncoderStruct comm_encoder;
-DRVStruct drv;
-CalStruct comm_encoder_cal;
-CANTxMessage can_tx;
-CANRxMessage can_rx;
+/* The image header the board's main.c defines on the target */
 const boot_image_header_t image_header = {
 	.magic = BOOT_HDR_MAGIC,
 	.size = 0x00012340u,
@@ -57,23 +57,10 @@ const boot_image_header_t image_header = {
 	.reserved = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu},
 };
 
-/* ------------------------------------------------------------------------
- * Fake peripherals
- * ---------------------------------------------------------------------- */
-TIM_TypeDef sim_tim1;
-GPIO_TypeDef sim_gpioa, sim_gpiob, sim_gpioc;
-CAN_TypeDef sim_can1;
-IWDG_TypeDef sim_iwdg;
-uint32_t sim_uid[3] = {0x11112222u, 0x33334444u, 0x55556666u};
-static ADC_TypeDef sim_adc1, sim_adc2, sim_adc3;
+static const uint32_t sim_uid[3] = {0x11112222u, 0x33334444u, 0x55556666u};
 
-TIM_HandleTypeDef htim1 = {&sim_tim1};
-ADC_HandleTypeDef hadc1 = {&sim_adc1}, hadc2 = {&sim_adc2}, hadc3 = {&sim_adc3};
-SPI_HandleTypeDef hspi1 = {0, HAL_SPI_STATE_READY}, hspi3 = {0, HAL_SPI_STATE_READY};
-UART_HandleTypeDef huart2;
-extern CAN_HandleTypeDef hcan1;		// can.c
-
-#define PWM_ARR		2249u			// 180 MHz / (2 * 2250) = 40 kHz, centre-aligned
+#define CONFIG_WORDS	324
+#define PWM_ARR		2249u			// the F446 timer reload: 180 MHz / (2 * 2250) = 40 kHz, centre-aligned
 #define ISR_PER_MS	40
 
 static struct{
@@ -84,6 +71,12 @@ static struct{
 	int enc_dir;					// +1: encoder counts up with positive phase sequence.  -1: reversed
 	int gate;						// gate drive enabled (set by the DRV8323 stand-ins)
 	int adc_override;				// >0: phase A reads this raw value, to provoke an overcurrent fault
+	/* what the firmware last wrote, and what its next sample will read */
+	uint32_t ccr[3];				// PWM compare values, as the F446's timer would hold them
+	AdcSample adc;
+	int led, enable_pin;
+	int booting;					// inside app_start(): no console capture, delays do nothing
+	uint32_t config[2][CONFIG_WORDS];	// the two config slots
 	uint32_t noise;					// LCG state for one count of ADC dither
 	/* bookkeeping */
 	long cycle;						// control interrupts since the program started
@@ -92,11 +85,9 @@ static struct{
 	long console_chars;
 	int saves;						// preference_writer_save calls
 	int resets;						// NVIC_SystemReset calls
-	int in_delay;
 	/* CAN */
 	int rx_pending;
-	uint32_t rx_id, rx_dlc;
-	uint8_t rx_data[8];
+	CanFrame rx;
 	uint32_t filter_id, filter_mask;
 	int tx_quiet;					// don't print transmitted frames (still hashed)
 } sim;
@@ -154,77 +145,108 @@ int sim_printf(const char *fmt, ...){
 	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
 	if(n > (int)sizeof(buf) - 1){n = sizeof(buf) - 1;}
-	if(n > 0){
+	if((n > 0) && !sim.booting){
 		sim.console_hash = fnv(sim.console_hash, buf, (size_t)n);
 		sim.console_chars += n;
 	}
 	return n;
 }
 
-/* ---- HAL stand-ins ---- */
-int sim_adc_conversion_done(ADC_HandleTypeDef *hadc){(void)hadc; return 1;}
-void HAL_TIM_IRQHandler(TIM_HandleTypeDef *htim){(void)htim;}
-void HAL_UART_IRQHandler(UART_HandleTypeDef *huart){(void)huart;}
-void HAL_IncTick(void){}
-void HAL_NVIC_DisableIRQ(int irq){(void)irq;}
-void HAL_NVIC_EnableIRQ(int irq){(void)irq;}
-void __disable_irq(void){}
-void NVIC_SystemReset(void){sim.resets++;}
-void Error_Handler(void){put("ERROR_HANDLER\n");}
-void HAL_GPIO_Init(GPIO_TypeDef *port, GPIO_InitTypeDef *init){(void)port; (void)init;}
-void HAL_GPIO_DeInit(GPIO_TypeDef *port, uint32_t pin){(void)port; (void)pin;}
-HAL_StatusTypeDef HAL_CAN_Init(CAN_HandleTypeDef *hcan){(void)hcan; return HAL_OK;}
-
-void HAL_GPIO_WritePin(GPIO_TypeDef *port, uint16_t pin, GPIO_PinState value){
-	if(value == GPIO_PIN_SET){port->ODR |= pin;}
-	else{port->ODR &= ~(uint32_t)pin;}
-}
-
+/* ------------------------------------------------------------------------
+ * platform/ as the simulation implements it
+ * ---------------------------------------------------------------------- */
 static uint16_t encoder_raw(void);
-HAL_StatusTypeDef HAL_SPI_TransmitReceive(SPI_HandleTypeDef *hspi, uint8_t *tx, uint8_t *rx, uint16_t size, uint32_t timeout){
-	(void)tx; (void)size; (void)timeout;
-	if(hspi == &hspi3){				// encoder: one 16-bit frame
-		uint16_t raw = encoder_raw();
-		memcpy(rx, &raw, 2);
+static void sensors_update(void);
+static void isr_cycle(void);
+
+void pwm_start(void){sensors_update();}		// the first conversion
+
+void pwm_set_duty(float dtc_u, float dtc_v, float dtc_w){
+	/* As mcu/stm32f4/platform_f4.c computes the compare values */
+	if(INVERT_DTC){
+		dtc_u = 1.0f - dtc_u;
+		dtc_v = 1.0f - dtc_v;
+		dtc_w = 1.0f - dtc_w;
 	}
-	return HAL_OK;
+	uint32_t arr = PWM_ARR;
+	sim.ccr[0] = arr*dtc_u;
+	sim.ccr[1] = arr*dtc_v;
+	sim.ccr[2] = arr*dtc_w;
 }
 
-HAL_StatusTypeDef HAL_CAN_ConfigFilter(CAN_HandleTypeDef *hcan, CAN_FilterTypeDef *f){
-	(void)hcan;
-	sim.filter_id = f->FilterIdHigh >> 5;
-	sim.filter_mask = f->FilterMaskIdHigh >> 5;
-	return HAL_OK;
+void adc_sample(AdcSample *sample){*sample = sim.adc;}
+float adc_current_scale(float i_max){return (i_max <= 40.0f) ? I_SCALE : 2.0f*I_SCALE;}
+int encoder_read(void){return encoder_raw();}
+
+void gate_driver_setup(float i_max){(void)i_max; sim.enable_pin = 1;}
+void gate_driver_setup_finish(void){sim.gate = 0;}
+void gate_enable(void){sim.gate = 1;}
+void gate_disable(void){sim.gate = 0;}
+void gate_driver_poll_faults(void){}
+void fault_shutdown(void){sim.enable_pin = 0; sim.gate = 0;}
+
+void can_bus_init(int node_id){
+	sim.filter_id = (uint32_t)node_id;
+	sim.filter_mask = 0x7F;
 }
 
-HAL_StatusTypeDef HAL_CAN_GetRxMessage(CAN_HandleTypeDef *hcan, uint32_t fifo, CAN_RxHeaderTypeDef *header, uint8_t *data){
-	(void)hcan; (void)fifo;
-	if(!sim.rx_pending){return HAL_ERROR;}
+int can_bus_poll(CanFrame *frame){
+	if(!sim.rx_pending){return 0;}
 	sim.rx_pending = 0;
-	memset(header, 0, sizeof(*header));
-	header->StdId = sim.rx_id;
-	header->DLC = sim.rx_dlc;
-	memcpy(data, sim.rx_data, 8);
-	return HAL_OK;
+	*frame = sim.rx;
+	return 1;
 }
 
-HAL_StatusTypeDef HAL_CAN_AddTxMessage(CAN_HandleTypeDef *hcan, CAN_TxHeaderTypeDef *header, uint8_t *data, uint32_t *mailbox){
-	(void)hcan; (void)mailbox;
-	sim.hash = fnv(sim.hash, &header->StdId, 4);
-	sim.hash = fnv(sim.hash, &header->DLC, 4);
-	sim.hash = fnv(sim.hash, data, header->DLC);
+void can_bus_send(const CanFrame *frame){
+	uint32_t id = frame->id, len = frame->len;
+	sim.hash = fnv(sim.hash, &id, 4);
+	sim.hash = fnv(sim.hash, &len, 4);
+	sim.hash = fnv(sim.hash, frame->data, len);
 	if(!sim.tx_quiet){
-		put("tx %03x %u", (unsigned)header->StdId, (unsigned)header->DLC);
-		for(uint32_t i = 0; i < header->DLC; i++){put(" %02x", data[i]);}
+		put("tx %03x %u", (unsigned)id, (unsigned)len);
+		for(uint32_t i = 0; i < len; i++){put(" %02x", frame->data[i]);}
 		put("\n");
 	}
-	return HAL_OK;
 }
 
-/* ---- parts of the firmware that are not built here ---- */
-void drv_enable_gd(DRVStruct d){(void)d; sim.gate = 1;}
-void drv_disable_gd(DRVStruct d){(void)d; sim.gate = 0;}
-int preference_writer_save(PreferenceWriter *pr){(void)pr; sim.saves++; return 1;}
+void can_bus_errors(uint32_t *tec, uint32_t *rec, uint32_t *lec){*tec = 0; *rec = 0; *lec = 0;}
+
+const uint32_t *nvm_config(int slot){return sim.config[slot];}
+const uint32_t *nvm_old_config(int slot){(void)slot; return NULL;}
+
+int nvm_config_write(int slot, const uint32_t *words, int n){
+	if(n > CONFIG_WORDS){return 0;}
+	memset(sim.config[slot], 0xFF, sizeof(sim.config[slot]));
+	memcpy(sim.config[slot], words, (size_t)n*sizeof(uint32_t));
+	sim.saves++;
+	return 1;
+}
+
+static uint32_t crc_word(uint32_t crc, uint32_t w){
+	crc ^= w;
+	for(int i = 0; i < 32; i++){crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04C11DB7u) : (crc << 1);}
+	return crc;
+}
+
+uint32_t nvm_crc32(uint32_t first, const uint32_t *words, int n){
+	uint32_t crc = crc_word(0xFFFFFFFFu, first);
+	for(int i = 0; i < n; i++){crc = crc_word(crc, words[i]);}
+	return crc;
+}
+
+void watchdog_kick(void){}
+int system_reset_was_watchdog(void){return 0;}
+void system_start(void){}
+void system_enter_bootloader(void){fault_shutdown(); sim.resets++;}
+uint32_t system_uid(int word){return sim_uid[word];}
+uint32_t system_bootloader_version(void){return 0;}
+void led_set(int on){sim.led = on;}
+
+void delay_ms(uint32_t ms){
+	/* On the target the control interrupt keeps running during a delay */
+	if(sim.booting){return;}
+	for(uint32_t i = 0; i < ms*ISR_PER_MS; i++){isr_cycle();}
+}
 
 /* ------------------------------------------------------------------------
  * Motor and sensors
@@ -256,21 +278,21 @@ static void sensors_update(void){
 	det_sincos(th_e - TWO_PI/3.0, &sb, &cb);
 	double i_a = sim.i_d*c - sim.i_q*s;
 	double i_b = sim.i_d*cb - sim.i_q*sb;
-	sim_adc1.JDR1 = adc_counts(2048.0 + i_a/(double)I_SCALE);
-	sim_adc2.JDR1 = adc_counts(2040.0 + i_b/(double)I_SCALE);
-	sim_adc3.JDR1 = adc_counts(sim.v_bus/(double)V_SCALE);
-	if(sim.adc_override > 0){sim_adc1.JDR1 = (uint32_t)sim.adc_override;}
+	sim.adc.i_u = (int)adc_counts(2048.0 + i_a/(double)I_SCALE);
+	sim.adc.i_v = (int)adc_counts(2040.0 + i_b/(double)I_SCALE);
+	sim.adc.v_bus = (int)adc_counts(sim.v_bus/(double)V_SCALE);
+	if(sim.adc_override > 0){sim.adc.i_u = sim.adc_override;}
 }
 
 static void motor_step(void){
 	/* One control period of the motor, with the duty cycles the firmware just wrote */
 	double v_d = 0.0, v_q = 0.0;
 	double w_e = M_PP*sim.w_m;
-	if(sim.gate && (sim_tim1.BDTR & TIM_BDTR_MOE)){
-		double arr = (double)sim_tim1.ARR;
-		double d_u = 1.0 - (double)sim_tim1.CCR1/arr;		// INVERT_DTC: the compare value is the low time
-		double d_v = 1.0 - (double)sim_tim1.CCR2/arr;
-		double d_w = 1.0 - (double)sim_tim1.CCR3/arr;
+	if(sim.gate){
+		double arr = (double)PWM_ARR;
+		double d_u = 1.0 - (double)sim.ccr[0]/arr;		// INVERT_DTC: the compare value is the low time
+		double d_v = 1.0 - (double)sim.ccr[1]/arr;
+		double d_w = 1.0 - (double)sim.ccr[2]/arr;
 		double v_n = (d_u + d_v + d_w)/3.0;
 		double v_a = (d_u - v_n)*sim.v_bus, v_b = (d_v - v_n)*sim.v_bus, v_c = (d_w - v_n)*sim.v_bus;
 		double s, c, sb, cb, sc, cc;
@@ -299,7 +321,7 @@ static void motor_step(void){
  * ---------------------------------------------------------------------- */
 static void isr_cycle(void){
 	sensors_update();
-	TIM1_UP_TIM10_IRQHandler();
+	control_isr();
 	motor_step();
 	sim.cycle++;
 
@@ -320,25 +342,18 @@ static void isr_cycle(void){
 	h = fnv(h, &controller.timeout, sizeof(controller.timeout));
 	h = fnv(h, &comm_encoder.angle_singleturn, 6*sizeof(float));
 	h = fnv(h, &comm_encoder.raw, 3*sizeof(int));
-	h = fnv(h, &sim_tim1.CCR1, 3*sizeof(uint32_t));
+	h = fnv(h, sim.ccr, 3*sizeof(uint32_t));
 	h = fnv(h, &state.state, 3);
-	uint8_t pins[3] = {(uint8_t)sim.gate, (uint8_t)((sim_gpioc.ODR >> 5) & 1), (uint8_t)((sim_gpioa.ODR >> 11) & 1)};
+	uint8_t pins[3] = {(uint8_t)sim.gate, (uint8_t)sim.led, (uint8_t)sim.enable_pin};
 	h = fnv(h, pins, 3);
 	sim.hash = h;
-}
-
-void HAL_Delay(uint32_t ms){
-	/* On the target the control interrupt keeps running during a delay */
-	sim.in_delay++;
-	for(uint32_t i = 0; i < ms*ISR_PER_MS; i++){isr_cycle();}
-	sim.in_delay--;
 }
 
 static void run(long cycles){
 	/* Control interrupt every cycle, main loop work every millisecond */
 	for(long i = 0; i < cycles; i++){
 		isr_cycle();
-		if((sim.cycle % ISR_PER_MS) == 0){run_fsm_slow(&state);}
+		if((sim.cycle % ISR_PER_MS) == 0){app_slow_loop();}
 	}
 }
 
@@ -371,10 +386,10 @@ static void console_record(void){
 static void can_send(uint32_t id, const uint8_t *data, uint32_t dlc){
 	/* The hardware filter only passes this node's frames */
 	if((id & sim.filter_mask) != (sim.filter_id & sim.filter_mask)){return;}
-	sim.rx_id = id;
-	sim.rx_dlc = dlc;
-	memset(sim.rx_data, 0, 8);
-	memcpy(sim.rx_data, data, dlc);
+	memset(&sim.rx, 0, sizeof(sim.rx));
+	sim.rx.id = id;
+	sim.rx.len = (uint8_t)dlc;
+	memcpy(sim.rx.data, data, dlc);
 	sim.rx_pending = 1;
 	run(1);							// the control interrupt polls the receive FIFO
 }
@@ -415,8 +430,8 @@ static void commands_record(const char *tag){
 /* ---- start-up ---- */
 static void config_defaults(void){
 	/* The values main() gives an erased chip */
-	memset(__float_reg, 0, sizeof(__float_reg));
-	memset(__int_reg, 0, sizeof(__int_reg));
+	memset(__float_reg, 0, 64*sizeof(float));
+	memset(__int_reg, 0, 256*sizeof(int));
 	I_BW = 1000.0f; I_MAX = 40.0f; I_FW_MAX = 0.0f;
 	CAN_ID = 1; CAN_MASTER = 0; CAN_TIMEOUT = 1000;
 	TEMP_MAX = 125.0f; I_MAX_CONT = 14.0f; I_CAL = 5.0f;
@@ -426,52 +441,27 @@ static void config_defaults(void){
 }
 
 static void boot(void){
-	/* What main() does between loading the config and starting the main
-	 * loop, minus the peripheral and DRV8323 setup.  The motor keeps its
-	 * state: this is a reset of the controller, not of the world */
+	/* A reset of the controller, not of the world: the motor keeps its
+	 * state.  The registers are already set, so this is main() from
+	 * app_start() on */
 	memset(&controller, 0, sizeof(controller));
 	memset(&comm_encoder, 0, sizeof(comm_encoder));
 	memset(&comm_encoder_cal, 0, sizeof(comm_encoder_cal));
 	memset(&state, 0, sizeof(state));
 	memset(&can_tx, 0, sizeof(can_tx));
 	memset(&can_rx, 0, sizeof(can_rx));
-	hcan1.Instance = CAN1;
-	sim_tim1.ARR = PWM_ARR;
-	sim_tim1.BDTR = TIM_BDTR_MOE;
 	sim.gate = 0;
 	sim.rx_pending = 0;
 	sim.adc_override = 0;
 	sim.i_d = 0.0;
 	sim.i_q = 0.0;
 
-	init_controller_params(&controller);
-	memset(&comm_encoder_cal.cal_position, 0, sizeof(EncoderStruct));
-	comm_encoder.m_zero = M_ZERO;
-	comm_encoder.e_zero = E_ZERO;
-	comm_encoder.ppairs = PPAIRS;
-	if(EN_ENC_LINEARIZATION){memcpy(&comm_encoder.offset_lut, &ENCODER_LUT, sizeof(comm_encoder.offset_lut));}
-	else{memset(&comm_encoder.offset_lut, 0, sizeof(comm_encoder.offset_lut));}
-	ps_warmup(&comm_encoder, 100);
-
-	controller.dtc_u = 0.0f;
-	controller.dtc_v = 0.0f;
-	controller.dtc_w = 0.0f;
-	set_dtc(&controller);
-	HAL_GPIO_WritePin(ENABLE_PIN, GPIO_PIN_SET);
-	sensors_update();
-	zero_current(&controller);
-	drv_disable_gd(drv);
-	controller.gate_drive_enabled = 0;
-
-	can_rx_init(&can_rx);
-	can_tx_init(&can_tx);
-	state.state = MENU_MODE;
-	state.next_state = MENU_MODE;
-	state.ready = 1;
-	state.print_pending = 1;
+	sim.booting = 1;
+	app_start();
+	sim.booting = 0;
 
 	put("boot %d %d %u %u %u", controller.adc_a_offset, controller.adc_b_offset,
-			(unsigned)sim_tim1.CCR1, (unsigned)sim_tim1.CCR2, (unsigned)sim_tim1.CCR3);
+			(unsigned)sim.ccr[0], (unsigned)sim.ccr[1], (unsigned)sim.ccr[2]);
 	pf(controller.i_scale); pf(controller.k_d); pf(controller.ki_d); pf(controller.ki_fw);
 	pf(controller.flux_linkage); pf(controller.i_oc_limit);
 	put("\n");

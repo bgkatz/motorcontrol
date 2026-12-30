@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SIM = os.path.join(HERE, "..", "build", "sim", "control_sim")
 REFERENCE = os.path.join(HERE, "..", "sim", "control_reference.txt")
 
-DTC_MIN, DTC_MAX = 0.0, 0.94        # hw_config.h
+DTC_MIN, DTC_MAX = 0.0, 0.94        # boards/f446_3phase/board.h
 
 
 def f32(word):

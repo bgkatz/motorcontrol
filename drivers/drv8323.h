@@ -10,7 +10,6 @@
 #ifndef INC_DRV8323_H_
 #define INC_DRV8323_H_
 
-#include "spi.h"
 #include <stdint.h>
 
 /// Registers ///
@@ -174,6 +173,7 @@ typedef struct{
 } DRVStruct;
 
 
+uint16_t drv_spi_transfer(uint16_t val);		// provided by the board: send one frame, return the reply
 uint16_t drv_spi_write(DRVStruct * drv, uint16_t val);
 uint16_t drv_read_FSR1(DRVStruct drv);
 uint16_t drv_read_FSR2(DRVStruct drv);

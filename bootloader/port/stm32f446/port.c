@@ -3,7 +3,7 @@
  *
  * Register-level, no HAL and no interrupts: the bootloader is a single
  * polling loop.  Pin and clock choices follow the application
- * (Core/Inc/hw_config.h, Core/Src/can.c): 8 MHz HSE, CAN1 on PB8/PB9 at
+ * (boards/f446_3phase/board.h, Core/Src/can.c): 8 MHz HSE, CAN1 on PB8/PB9 at
  * 1 Mbit/s, gate driver enable on PA11, LED on PC5.
  */
 #include <string.h>

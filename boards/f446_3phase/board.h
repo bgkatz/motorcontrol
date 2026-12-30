@@ -1,9 +1,17 @@
-#ifndef HW_CONFIG_H
-#define HW_CONFIG_H
+/*
+ * board.h - the F446 3-phase integrated controller
+ * (https://github.com/bgkatz/3phase_integrated)
+ *
+ * Pin, peripheral and timer mapping and the hardware constants.  The handles
+ * are the ones this board's CubeMX code (Core/) defines.
+ */
+#ifndef BOARD_H
+#define BOARD_H
 
 
 /* Timer and PWM */
 #define TIM_PWM			htim1				// PWM/ISR timer handle
+#define TIM_PWM_INSTANCE	TIM1				// the same timer, for register writes in fault handlers
 #define TIM_CH_U		TIM_CHANNEL_1		// Terminal U timer channel
 #define TIM_CH_V		TIM_CHANNEL_2		// Terminal V timer channel
 #define TIM_CH_W		TIM_CHANNEL_3		// Terminal W timer channel
