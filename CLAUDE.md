@@ -15,11 +15,14 @@ make            # application + CAN bootloader (arm-none-eabi-gcc, make and pyth
                 #   build/motorcontrol.elf  application only (debugging)
 make DEBUG=1    # -Og/-g3 debug build
 make flash      # flash bootloader + application over ST-Link (STM32_Programmer_CLI or st-flash)
-make test       # bootloader fault-injection tests on the PC (host cc + python3)
+make test       # PC tests (host cc + python3): bootloader fault injection, control firmware regression
+make sim        # just build the control firmware for the PC (build/sim/control_sim)
 make clean
 ```
 
-The STM32CubeIDE project also still works (application only; it compiles `Core/` and `Drivers/`, not `bootloader/`). The control firmware has no automated tests; verification is a clean build plus bench testing by the maintainer. The bootloader's shared code does have PC tests (`make test`). For pure math changes (e.g. `math_ops.c`), a bit-faithful float32 Python simulation (numpy `float32`, C-style truncating casts) compared against float64 references has been used to verify before flashing.
+The STM32CubeIDE project also still works (application only; it compiles `Core/` and `Drivers/`, not `bootloader/`).
+
+**Control firmware regression test** (`sim/`, `tools/test_control.py`, part of `make test`): the control sources (`math_ops.c foc.c position_sensor.c can.c fsm.c calibration.c stm32f4xx_it.c`) are compiled UNMODIFIED for the PC against a stand-in HAL header (`sim/stubs/stm32f4xx_hal.h`: fake register blocks, the few HAL calls those files use) and driven by `sim/control_sim.c`, which calls the real `TIM1_UP_TIM10_IRQHandler` every cycle and `run_fsm_slow` every millisecond around a simple dq motor model. It runs fixed scenarios (math functions, encoder wraps, calibration with either encoder direction, position/velocity/torque control over CAN, field weakening, CAN clamping and rejection, faults, the serial setup menu) and prints records with floats as float32 bit patterns; every control cycle also feeds a running hash that each record ends with. The output must equal `sim/control_reference.txt` bit for bit. That is the contract for a refactor: no intended behaviour change means no change to the reference. For an intended change, read the differences, then `python3 tools/test_control.py --record` and commit the new reference with the change. The script also checks a few results against float64 math, independent of the reference. Rules that keep the output identical on every host: the build uses `-ffp-contract=off`, and the simulation outside the firmware uses only `+ - * /` and `floor` (its own `det_sincos`, never libm `sin`/`cos`). A firmware source that starts using a new HAL call or register needs it added to the stub header; a new source file goes in `SIM_SOURCES` in the Makefile. Not covered: the HAL and register-level setup, `main()`'s start-up (mirrored by `boot()` in the sim), `preference_writer.c`, `drv8323.c`, timing. Those still need a clean target build plus bench testing by the maintainer. The motor model is self-consistent, not a prediction of the bench.
 
 **CubeMX caveat:** `adc.c` and `tim.c` contain hand edits *outside* the `USER CODE` blocks (triple injected simultaneous ADC mode, TIM1 TRGO on update). Regenerating from `motorcontrol.ioc` will silently revert them. Don't regenerate.
 
