@@ -14,6 +14,7 @@
 #include "user_config.h"
 #include "platform/pwm.h"
 #include "platform/adc.h"
+#include "platform/gate_driver.h"
 
 void set_dtc(ControllerStruct *controller){
 	/* Handle phase order swapping so that voltage/current/torque match encoder direction */
@@ -396,6 +397,14 @@ void check_faults(ControllerStruct *controller){
 		if(i_abs > controller->i_oc_limit){
 			if(!(controller->fault & FAULT_OC)){controller->fault_iabs = i_abs;}
 			controller->fault |= FAULT_OC;
+		}
+		/* The hardware got there first (a gate driver fault, a comparator
+		 * trip): the outputs are already off.  Latch it, so the state machine
+		 * leaves motor mode instead of winding up against a dead power stage */
+		int hw = gate_driver_tripped();
+		if(hw){
+			if(!(controller->fault & FAULT_HW)){controller->fault_hw = hw;}
+			controller->fault |= FAULT_HW;
 		}
 	}
 }

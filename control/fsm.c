@@ -432,6 +432,7 @@
 			 printf("\n\r!!! FAULT - gate drive disabled !!!\r\n");
 			 if(controller.fault & FAULT_OV){printf("  Overvoltage: bus hit %.2f V (limit %.1f V)\r\n", controller.fault_vbus, V_BUS_FAULT);}
 			 if(controller.fault & FAULT_OC){printf("  Overcurrent: phase current hit %.1f A (limit %.1f A)\r\n", controller.fault_iabs, controller.i_oc_limit);}
+			 if(controller.fault & FAULT_HW){printf("  Power stage protection tripped (code %d)\r\n", controller.fault_hw);}
 			 printf("  esc (or the CAN menu command) to clear\r\n");
 		 }
 	 }

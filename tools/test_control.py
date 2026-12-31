@@ -178,8 +178,12 @@ def sanity(lines):
     ok &= check(cmds["gains_clamp"][2:4] == [500.0, 0.0], "SET_GAINS not clamped")
     ok &= check(not any(math.isnan(x) for c in cmds.values() for x in c), "NaN reached the commands")
 
-    # faults: overvoltage, then overcurrent, then both
-    ok &= check([r[0] for r in records(lines, "fault_capture")] == ["1", "2", "3"], "fault bits")
+    # faults: overvoltage, then overcurrent, then both, then a hardware trip (with its code)
+    ok &= check([r[0] for r in records(lines, "fault_capture")] == ["1", "2", "3", "4"], "fault bits")
+    ok &= check(records(lines, "fault_capture")[3][1] == "9", "hardware trip code not captured")
+    ok &= check(all(r[1] == "0" and r[3] == "0" for r in records(lines, "hw_idle")), "hardware trip latched with the gate drive off")
+    ok &= check(all(r[3] == "4" for r in records(lines, "hw")) and records(lines, "hw_cleared")[0][3] == "0",
+                "hardware trip did not latch as a fault while driving, or did not clear")
     ok &= check([r[0] for r in records(lines, "boot_pending")] == ["0", "1"], "bootloader entry outside the menu")
 
     # gains from the motor's resistance and inductance: the sim's motor is
@@ -363,6 +367,22 @@ def table_check():
     return ok
 
 
+# --------------------------------------------------------------------------
+# Encoder age check.  The `_age` build reads an encoder whose angle is 20 us
+# old at the current sample (a slow link read ahead of time), with the
+# firmware's ENC_AGE set to match.  The electrical angle must then stay on
+# the motor's at speed: within 0.003 rad, and within a tenth of the lag there
+# would be with no correction.
+def age_check():
+    out = subprocess.run([SIM + "_age", "age"], stdout=subprocess.PIPE, check=True).stdout.decode()
+    rows = [[float(x) for x in l.split()[1:]] for l in out.splitlines() if l.startswith("age ") and not l.startswith("age seconds")]
+    ok = check(len(rows) == 4, "encoder age scenario reports four speeds")
+    for w, err, lag in rows:
+        ok &= check(abs(lag) > 0.02 and abs(err) < 0.003 and abs(err) < 0.1*abs(lag),
+                    "encoder age at %.0f rad/s: angle error %.4f rad (%.4f rad without the correction)" % (w, err, lag))
+    return ok
+
+
 def main():
     out = subprocess.run([SIM], stdout=subprocess.PIPE, check=True).stdout.decode()
     lines = out.splitlines()
@@ -385,10 +405,13 @@ def main():
     rate = rate_check()
     if rate:
         print("  loop-rate check passed (20 and 10 kHz agree with 40 kHz)")
+    age = age_check()
+    if age:
+        print("  encoder age check passed (20 us old reading at 10 kHz)")
     table = table_check()
     if table:
         print("  d/q table checks passed")
-    return 0 if (same and sane and rate and table) else 1
+    return 0 if (same and sane and rate and age and table) else 1
 
 
 if __name__ == "__main__":

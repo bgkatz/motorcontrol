@@ -15,6 +15,13 @@ void gate_driver_setup_finish(void);
 void gate_enable(void);
 void gate_disable(void);
 
+/* Nonzero once the power stage's own protection has switched the outputs
+ * off since gate_enable (a driver fault line, a hardware over-current trip):
+ * a code that gate_driver_poll_faults explains on the console.  0 on a board
+ * whose protection does not report back.  Called from the control interrupt
+ * every cycle while the gate drive is enabled */
+int gate_driver_tripped(void);
+
 /* Read and report the driver's fault status.  Called from the main loop
  * about every 100 ms; an implementation that shares a bus with
  * gate_enable/gate_disable must keep the control interrupt out while it

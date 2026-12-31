@@ -15,6 +15,9 @@
 #   make sim      - build the control firmware for the PC: build/sim/control_sim
 #   make clean    - remove the build directories
 #
+#   make BOARD=kart_inverter   - the same targets for the kart inverter (STM32G473RC), built into
+#                   build/kart_inverter.  Default BOARD is f446_3phase
+#
 # Needs python3 (image stamping); override with e.g. `make PYTHON=python` where python3 isn't the right command (Windows).  The flash map is in bootloader/port/stm32f446/port_map.h
 ######################################
 
@@ -56,6 +59,10 @@ endif
 # onto one board.  Core/ and Drivers/ are the F446 board's CubeMX project
 BOARD ?= f446_3phase
 
+ifeq ($(BOARD), f446_3phase)
+# The F446 3-phase integrated controller: ST HAL, CubeMX project in Core/,
+# behind the CAN bootloader in bootloader/
+OUT_DIR = $(BUILD_DIR)
 C_SOURCES = \
 $(wildcard control/*.c) \
 $(wildcard drivers/*.c) \
@@ -66,6 +73,53 @@ $(wildcard Drivers/STM32F4xx_HAL_Driver/Src/*.c)
 ASM_SOURCES = \
 Core/Startup/startup_stm32f446retx.s
 
+C_DEFS = \
+-DUSE_HAL_DRIVER \
+-DSTM32F446xx
+
+BOARD_INCLUDES = \
+-Idrivers \
+-ICore/Inc \
+-IDrivers/STM32F4xx_HAL_Driver/Inc \
+-IDrivers/STM32F4xx_HAL_Driver/Inc/Legacy \
+-IDrivers/CMSIS/Device/ST/STM32F4xx/Include
+
+LDSCRIPT = STM32F446RETX_FLASH.ld
+APP_ADDR = 0x08020000
+# what sits at the start of flash, in front of the application
+FRONT = bootloader/build/bootloader.bin
+
+else ifeq ($(BOARD), kart_inverter)
+# The kart inverter's logic board (STM32G473RC): register level, no HAL, no
+# bootloader yet.  Built into build/kart_inverter
+OUT_DIR = $(BUILD_DIR)/$(BOARD)
+C_SOURCES = \
+$(wildcard control/*.c) \
+$(wildcard mcu/stm32g4/*.c) \
+$(wildcard boards/$(BOARD)/*.c) \
+Core/Src/syscalls.c \
+Core/Src/sysmem.c
+
+ASM_SOURCES = \
+Drivers/CMSIS/Device/ST/STM32G4xx/Source/Templates/gcc/startup_stm32g473xx.s
+
+C_DEFS = \
+-DSTM32G473xx
+
+BOARD_INCLUDES = \
+-Imcu/stm32g4 \
+-IDrivers/CMSIS/Device/ST/STM32G4xx/Include
+
+LDSCRIPT = boards/$(BOARD)/STM32G473RC_FLASH.ld
+APP_ADDR = 0x08006000
+# the 8-byte stub that starts the application, cut out of the linked program
+FRONT = $(OUT_DIR)/boot_stub.bin
+BIN_FLAGS = -R .boot_stub
+
+else
+$(error BOARD=$(BOARD): no such board.  f446_3phase or kart_inverter)
+endif
+
 ######################################
 # flags
 ######################################
@@ -74,19 +128,11 @@ FPU = -mfpu=fpv4-sp-d16
 FLOAT-ABI = -mfloat-abi=hard
 MCU = $(CPU) -mthumb $(FPU) $(FLOAT-ABI)
 
-C_DEFS = \
--DUSE_HAL_DRIVER \
--DSTM32F446xx
-
 C_INCLUDES = \
 -I. \
 -Icontrol \
--Idrivers \
 -Iboards/$(BOARD) \
--ICore/Inc \
--IDrivers/STM32F4xx_HAL_Driver/Inc \
--IDrivers/STM32F4xx_HAL_Driver/Inc/Legacy \
--IDrivers/CMSIS/Device/ST/STM32F4xx/Include \
+$(BOARD_INCLUDES) \
 -IDrivers/CMSIS/Include
 
 ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections
@@ -106,11 +152,9 @@ CFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"
 ######################################
 # linker
 ######################################
-LDSCRIPT = STM32F446RETX_FLASH.ld
-
 LIBS = -lc -lm -lnosys
 LDFLAGS = $(MCU) -specs=nano.specs -u _printf_float -T$(LDSCRIPT) $(LIBS) \
-          -Wl,-Map=$(BUILD_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
+          -Wl,-Map=$(OUT_DIR)/$(TARGET).map,--cref -Wl,--gc-sections
 
 ######################################
 # build rules
@@ -118,52 +162,55 @@ LDFLAGS = $(MCU) -specs=nano.specs -u _printf_float -T$(LDSCRIPT) $(LIBS) \
 PYTHON ?= python3
 BOOTLOADER = bootloader/build/bootloader.bin
 BOOTLOADER_ADDR = 0x08000000
-APP_ADDR = 0x08020000
 
-all: $(BUILD_DIR)/$(TARGET).elf $(BUILD_DIR)/$(TARGET).hex $(BUILD_DIR)/$(TARGET).bin
+all: $(OUT_DIR)/$(TARGET).elf $(OUT_DIR)/$(TARGET).hex $(OUT_DIR)/$(TARGET).bin
 
 # list of objects (flattened into build dir; source basenames are unique)
-OBJECTS = $(addprefix $(BUILD_DIR)/,$(notdir $(C_SOURCES:.c=.o)))
+OBJECTS = $(addprefix $(OUT_DIR)/,$(notdir $(C_SOURCES:.c=.o)))
 vpath %.c $(sort $(dir $(C_SOURCES)))
-OBJECTS += $(addprefix $(BUILD_DIR)/,$(notdir $(ASM_SOURCES:.s=.o)))
+OBJECTS += $(addprefix $(OUT_DIR)/,$(notdir $(ASM_SOURCES:.s=.o)))
 vpath %.s $(sort $(dir $(ASM_SOURCES)))
 
-$(BUILD_DIR)/%.o: %.c Makefile | $(BUILD_DIR)
+$(OUT_DIR)/%.o: %.c Makefile | $(OUT_DIR)
 	$(CC) -c $(CFLAGS) $< -o $@
 
-$(BUILD_DIR)/%.o: %.s Makefile | $(BUILD_DIR)
+$(OUT_DIR)/%.o: %.s Makefile | $(OUT_DIR)
 	$(AS) -c $(ASFLAGS) $< -o $@
 
-$(BUILD_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
+$(OUT_DIR)/$(TARGET).elf: $(OBJECTS) Makefile $(LDSCRIPT)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
 	$(SZ) $@
 
 # Application image: raw binary out of the linker, then size and CRC filled
 # into its header so the bootloader can verify it
-$(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf tools/fw_image.py
-	$(CP) -O binary -S $< $(BUILD_DIR)/$(TARGET).unstamped.bin
-	$(PYTHON) tools/fw_image.py stamp $(BUILD_DIR)/$(TARGET).unstamped.bin $@
+$(OUT_DIR)/$(TARGET).bin: $(OUT_DIR)/$(TARGET).elf tools/fw_image.py
+	$(CP) -O binary -S $(BIN_FLAGS) $< $(OUT_DIR)/$(TARGET).unstamped.bin
+	$(PYTHON) tools/fw_image.py stamp $(OUT_DIR)/$(TARGET).unstamped.bin $@
 
-# Bootloader + application in one file, for flashing a board over ST-Link.
-# Only the sectors these two occupy are touched, so stored config survives
-$(BUILD_DIR)/$(TARGET).hex: $(BUILD_DIR)/$(TARGET).bin $(BOOTLOADER)
-	$(PYTHON) tools/fw_image.py hex $@ $(BOOTLOADER_ADDR)=$(BOOTLOADER) $(APP_ADDR)=$(BUILD_DIR)/$(TARGET).bin
+# What goes at the start of flash + application in one file, for flashing a
+# board over ST-Link.  Only the sectors or pages these two occupy are
+# touched, so stored config survives
+$(OUT_DIR)/$(TARGET).hex: $(OUT_DIR)/$(TARGET).bin $(FRONT)
+	$(PYTHON) tools/fw_image.py hex $@ $(BOOTLOADER_ADDR)=$(FRONT) $(APP_ADDR)=$(OUT_DIR)/$(TARGET).bin
 
 $(BOOTLOADER): FORCE
 	$(MAKE) -C bootloader $(if $(GCC_PATH),GCC_PATH=$(GCC_PATH))
 
-$(BUILD_DIR)/%.list: $(BUILD_DIR)/%.elf
+$(OUT_DIR)/boot_stub.bin: $(OUT_DIR)/$(TARGET).elf
+	$(CP) -O binary -j .boot_stub $< $@
+
+$(OUT_DIR)/%.list: $(OUT_DIR)/%.elf
 	$(OD) -h -S $< > $@
 
-$(BUILD_DIR):
+$(OUT_DIR):
 	mkdir -p $@
 
 ######################################
 # flash (pick whichever tool you have)
 ######################################
 flash: all
-	@STM32_Programmer_CLI -c port=SWD -w $(BUILD_DIR)/$(TARGET).hex -v -rst 2>/dev/null || \
-	(st-flash write $(BOOTLOADER) $(BOOTLOADER_ADDR) && st-flash --reset write $(BUILD_DIR)/$(TARGET).bin $(APP_ADDR))
+	@STM32_Programmer_CLI -c port=SWD -w $(OUT_DIR)/$(TARGET).hex -v -rst 2>/dev/null || \
+	(st-flash write $(FRONT) $(BOOTLOADER_ADDR) && st-flash --reset write $(OUT_DIR)/$(TARGET).bin $(APP_ADDR))
 
 ######################################
 # PC tests
@@ -177,12 +224,16 @@ SIM_SOURCES = $(wildcard control/*.c) sim/control_sim.c
 SIM_CFLAGS = -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -I. -Icontrol -Iboards/f446_3phase
 
 sim: $(BUILD_DIR)/sim/control_sim
-$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard control/*.h platform/*.h sim/*.h sim/tables/*.h boards/f446_3phase/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
+$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard control/*.h platform/*.h sim/*.h sim/tables/*.h boards/f446_3phase/*.h boards/kart_inverter/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
 	mkdir -p $(BUILD_DIR)/sim
 	$(HOST_CC) $(SIM_CFLAGS) $(SIM_SOURCES) -lm -o $@
 # The same program at other loop rates, for the loop-rate check in tools/test_control.py
 	$(HOST_CC) $(SIM_CFLAGS) -DDT=.00005f $(SIM_SOURCES) -lm -o $@_20k
 	$(HOST_CC) $(SIM_CFLAGS) -DDT=.0001f $(SIM_SOURCES) -lm -o $@_10k
+# at 10 kHz with an encoder reading that is 20 us old, and the firmware told so (a board's ENC_AGE)
+	$(HOST_CC) $(SIM_CFLAGS) -DDT=.0001f -DENC_AGE=.00002f -DSIM_ENC_AGE=.00002 $(SIM_SOURCES) -lm -o $@_age
+# every other board's constants must at least compile with control/ on the PC
+	$(HOST_CC) -fsyntax-only -ffp-contract=off -Wall -I. -Icontrol -Iboards/kart_inverter $(wildcard control/*.c)
 # and with the simulation motor's d/q table compiled in
 	$(HOST_CC) $(SIM_CFLAGS) '-DDQ_TABLE_HEADER="sim/tables/dq_psi_sim.h"' $(SIM_SOURCES) -lm -o $@_table
 
@@ -195,7 +246,7 @@ clean:
 	rm -rf $(BUILD_DIR)
 	$(MAKE) -C bootloader clean
 
--include $(wildcard $(BUILD_DIR)/*.d)
+-include $(wildcard $(OUT_DIR)/*.d)
 
 FORCE:
 .PHONY: all clean flash test sim FORCE

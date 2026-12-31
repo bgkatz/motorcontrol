@@ -75,6 +75,7 @@ static struct{
 	int enc_dir;					// +1: encoder counts up with positive phase sequence.  -1: reversed
 	int gate;						// gate drive enabled (set by the DRV8323 stand-ins)
 	int adc_override;				// >0: phase A reads this raw value, to provoke an overcurrent fault
+	int hw_trip;					// what gate_driver_tripped() returns: a hardware trip code
 	/* what the firmware last wrote, and what its next sample will read */
 	uint32_t ccr[3];				// PWM compare values, as the F446's timer would hold them
 	AdcSample adc;
@@ -191,6 +192,7 @@ void gate_driver_setup(float i_max){(void)i_max; sim.enable_pin = 1;}
 void gate_driver_setup_finish(void){sim.gate = 0;}
 void gate_enable(void){sim.gate = 1;}
 void gate_disable(void){sim.gate = 0;}
+int gate_driver_tripped(void){return sim.hw_trip;}
 void gate_driver_poll_faults(void){}
 void fault_shutdown(void){sim.enable_pin = 0; sim.gate = 0;}
 
@@ -250,6 +252,9 @@ void delay_ms(uint32_t ms){
  * ---------------------------------------------------------------------- */
 static uint16_t encoder_raw(void){
 	double th = sim.enc_dir*sim.th_m;
+#ifdef SIM_ENC_AGE
+	th = sim.enc_dir*(sim.th_m - sim.w_m*SIM_ENC_AGE);		// a reading taken SIM_ENC_AGE seconds before the currents are sampled
+#endif
 	double s1, c1, s2, c2;
 	det_sincos(th + 0.7, &s1, &c1);
 	det_sincos(2.0*th + 0.3, &s2, &c2);
@@ -889,6 +894,22 @@ static void scenario_faults(void){
 	update_fsm(&state, MENU_CMD);
 	run(4);
 	record("both_cleared");
+
+	/* the power stage's own protection (gate_driver_tripped): not looked at
+	 * with the gates off, a latched fault while driving */
+	sim.hw_trip = 9;
+	run_recorded("hw_idle", 8, 4);
+	sim.hw_trip = 0;
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MOTOR_MODE);
+	run(4);
+	sim.hw_trip = 9;
+	run_recorded("hw", 8, 2);
+	sim.hw_trip = 0;
+	run(ISR_PER_MS);
+	put("fault_capture %d %d\n", (int)controller.fault, controller.fault_hw);
+	update_fsm(&state, MENU_CMD);
+	run(4);
+	record("hw_cleared");
 	console_record();
 }
 
@@ -1127,6 +1148,52 @@ static void scenario_rate(void){
 }
 
 /* ------------------------------------------------------------------------
+ * Encoder age check: `control_sim_age age`
+ *
+ * For the build in which the encoder reading is SIM_ENC_AGE seconds old and
+ * the firmware is told so (ENC_AGE, as a board with a slow encoder link has
+ * it in board.h).  The shaft is turned at fixed speeds with the gate drive
+ * off; the firmware's electrical angle must stay on the motor's, where
+ * without the correction it would lag by speed * age.
+ * ---------------------------------------------------------------------- */
+#ifdef SIM_ENC_AGE
+static double age_error(double w){
+	sim.w_m = w;
+	run(200);
+	double sum = 0.0;
+	for(int i = 0; i < 400; i++){
+		run(1);
+		/* the firmware sampled one period before where the motor is now */
+		double err = ((double)comm_encoder.elec_angle - (M_PP*(sim.th_m - sim.w_m*(double)DT) + M_TH_E0))*(1.0/TWO_PI);
+		err -= floor(err + 0.5);
+		sum += err*TWO_PI;
+	}
+	return sum/400.0;
+}
+
+static void scenario_age(void){
+	sim.muted = 1;
+	config_defaults();
+	world_reset(1);
+	PPAIRS = 7.0f;
+	sim.enc_ideal = 1;
+	sim.w_hold = 1;
+	boot();
+	run(200);
+	double e0 = age_error(0.0);
+	static const double speeds[4] = {150.0, -150.0, 600.0, -600.0};
+	sim.muted = 0;
+	put("age seconds %.9g\n", (double)SIM_ENC_AGE);
+	for(int i = 0; i < 4; i++){
+		sim.muted = 1;
+		double e = age_error(speeds[i]) - e0;
+		sim.muted = 0;
+		put("age %.6g %.6g %.6g\n", speeds[i], e, -M_PP*speeds[i]*(double)SIM_ENC_AGE);	// speed, error left, error with no correction
+	}
+}
+#endif
+
+/* ------------------------------------------------------------------------
  * d/q table checks: `control_sim_table table` and `control_sim_table lookup`
  *
  * For the build with the simulation motor's table compiled in
@@ -1256,6 +1323,14 @@ int main(int argc, char **argv){
 		return 0;
 	}
 	if((argc > 1) && (strcmp(argv[1], "lookup") == 0)){lookup_filter(); return 0;}
+#ifdef SIM_ENC_AGE
+	if((argc > 1) && (strcmp(argv[1], "age") == 0)){
+		sim.hash = 2166136261u;
+		sim.console_hash = 2166136261u;
+		scenario_age();
+		return 0;
+	}
+#endif
 	if((argc > 1) && (strcmp(argv[1], "rate") == 0)){
 		sim.hash = 2166136261u;
 		sim.console_hash = 2166136261u;
