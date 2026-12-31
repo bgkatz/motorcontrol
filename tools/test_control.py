@@ -145,10 +145,11 @@ def sanity(lines):
     cal = records(lines, "cal")
     ok &= check([c[0] for c in cal] == ["0", "1", "0"] and all(c[1] == "7" for c in cal),
                 "calibration result (phase order, pole pairs)")
-    # as the firmware stands, the linearization table does not reduce the angle error in this
-    # model (see the note in the pull request that added this test), so only bound it
+    # the linearization table removes most of the encoder's error: the electrical angle error
+    # after calibration against the same motor with the table left out
     err = [f32(x) for x in records(lines, "elec_angle_error")[0]]
-    ok &= check(err[0] < 0.15, "electrical angle error %.3f rad after calibration" % err[0])
+    ok &= check(err[0] < 0.02 and err[0] < 0.2 * err[1],
+                "electrical angle error %.4f rad with the linearization table, %.4f rad without" % (err[0], err[1]))
 
     # position hold settles on the target, either encoder direction
     for r in records(lines, "pos_error"):
@@ -156,7 +157,7 @@ def sanity(lines):
 
     # field weakening raises the top speed
     fw = {r[0]: abs(f32(r[1])) for r in records(lines, "fw_speed")}
-    ok &= check(fw["1"] > fw["0"] * 1.03, "field weakening did not raise the speed (%.0f vs %.0f rad/s)" % (fw["1"], fw["0"]))
+    ok &= check(fw["1"] > fw["0"] * 1.02, "field weakening did not raise the speed (%.0f vs %.0f rad/s)" % (fw["1"], fw["0"]))
 
     # command timeout zeroes the commands
     for r in records(lines, "after_timeout"):

@@ -13,15 +13,6 @@
 #include "platform/system.h"
 #include "user_config.h"
 
-/* Bench experiment (make EXTRA_DEFS=-DENC_LUT_SIGN=-1, or =0 for no
- * linearization): calibration stores raw - reference in the table and
- * ps_sample ADDS it, which in the simulation doubles the encoder's error
- * instead of removing it.  This lets a board show which sign is right without
- * changing the default */
-#ifndef ENC_LUT_SIGN
-#define ENC_LUT_SIGN 1
-#endif
-
 void ps_warmup(EncoderStruct * encoder, int n){
 	/* Hall position sensors noisy on startup.  Take a bunch of samples to clear this data */
 	for(int i = 0; i<n; i++){encoder_read();}
@@ -39,7 +30,7 @@ void ps_sample(EncoderStruct * encoder, float dt){
 	int off_1 = encoder->offset_lut[(encoder->raw)>>9];				// lookup table lower entry
 	int off_2 = encoder->offset_lut[((encoder->raw>>9)+1)%128];		// lookup table higher entry
 	int off_interp = off_1 + ((off_2 - off_1)*(encoder->raw - ((encoder->raw>>9)<<9))>>9);     // Interpolate between lookup table entries
-	encoder->count = encoder->raw + ENC_LUT_SIGN*off_interp;
+	encoder->count = encoder->raw + off_interp;
 
 
 	/* Single-turn count relative to the zero position, wrapped to [0, ENC_CPR) */
