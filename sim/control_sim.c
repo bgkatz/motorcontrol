@@ -533,7 +533,7 @@ static void encoder_record(const char *tag){
 	put("%s %d %d %d", tag, comm_encoder.raw, comm_encoder.count, comm_encoder.turns);
 	pf(comm_encoder.angle_singleturn); pf(comm_encoder.angle_multiturn); pf(comm_encoder.elec_angle);
 	pf(comm_encoder.velocity); pf(comm_encoder.elec_velocity);
-	put(" %d\n", comm_encoder.count_buff[N_POS_SAMPLES-1]);
+	put(" %d\n", PS_OLDEST(&comm_encoder));
 }
 
 static void scenario_encoder(void){

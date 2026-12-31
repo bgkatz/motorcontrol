@@ -25,11 +25,15 @@
 typedef struct{
 	float angle_singleturn, old_angle, angle_multiturn, elec_angle, velocity, elec_velocity, ppairs;
 	int raw, count, turns;
-	int count_buff[N_POS_MAX];		// multi-turn position history in integer counts, for the velocity calculation
+	int count_buff[N_POS_MAX];		// multi-turn position history in integer counts, for the velocity calculation: a ring of N_POS_SAMPLES
+	int count_head;					// where the newest sample is; the next slot round holds the oldest
 	int m_zero, e_zero;
 	int offset_lut[N_LUT];
 	uint8_t first_sample;
 } EncoderStruct;
+
+/* The oldest position in the velocity window (N_POS_SAMPLES-1 cycles back) */
+#define PS_OLDEST(enc)	((enc)->count_buff[(enc)->count_head + 1 < N_POS_SAMPLES ? (enc)->count_head + 1 : 0])
 
 
 void ps_warmup(EncoderStruct * encoder, int n);
