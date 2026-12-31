@@ -40,6 +40,7 @@ extern "C" {
 #define M_ZERO					__int_reg[4]
 #define E_ZERO					__int_reg[5]
 #define ENCODER_LUT             __int_reg[6]                                    // Encoder offset LUT - 128 elements long
+#define DQ_TABLE_EN				__int_reg[134]									// 1 = use the d/q current table, if this build has one
 
 
 
