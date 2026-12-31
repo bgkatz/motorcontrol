@@ -154,7 +154,15 @@ void calibrate_encoder(EncoderStruct *encoder, ControllerStruct *controller, Cal
 	// Moving average to filter out cogging ripple
 
 	int window = SAMPLES_PER_PPAIR;
-	int lut_offset = (ENC_CPR-cal->error_arr[0])*N_LUT/ENC_CPR;
+	/* error_arr[i] is raw - reference at reference position i, so it is the
+	 * rotor's raw position where the sweep started plus the sensor's error
+	 * at raw position (start + i).  ps_sample indexes the table by RAW
+	 * position and ADDS the entry, so entry (start + i) is minus that error.
+	 * (Until 2026-12 the entry went to (i - start) with the error's own sign:
+	 * right only by the accident of where the sweep started.  On the bench
+	 * board it left 210 of 325 counts of once-per-turn error; a table from
+	 * another start position can double the error instead) */
+	int lut_offset = cal->error_arr[0]*N_LUT/ENC_CPR;
 	for(int i = 0; i<N_LUT; i++){
 			int moving_avg = 0;
 			for(int j = (-window)/2; j<(window)/2; j++){
@@ -166,7 +174,7 @@ void calibrate_encoder(EncoderStruct *encoder, ControllerStruct *controller, Cal
 			moving_avg = moving_avg/window;
 			int lut_index = lut_offset + i;
 			if(lut_index>(N_LUT-1)){lut_index -= N_LUT;}
-			cal->lut_arr[lut_index] = moving_avg - cal->ezero;	// the finished table is printed by the main loop
+			cal->lut_arr[lut_index] = cal->ezero - moving_avg;	// the finished table is printed by the main loop
 		}
 
 	cal->started = 0;
