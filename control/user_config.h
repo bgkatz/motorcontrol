@@ -19,6 +19,8 @@ extern "C" {
 #define PPAIRS					__float_reg[10]									// Number of motor pole-pairs
 #define L_D						__float_reg[11]									// D-axis phase inductance (H).  0 = not set
 #define L_Q						__float_reg[12]									// Q-axis phase inductance (H).  0 = not set
+#define R_PHASE_LIMIT			10.0f											// Largest phase resistance (ohm) and inductance (H) accepted
+#define L_PHASE_LIMIT			0.01f
 #define R_PHASE					__float_reg[13]									// Phase resistance (ohm).  0 = not set
 #define KT						__float_reg[14]									// Torque Constant (N-m/A)
 #define R_TH					__float_reg[15]									// Thermal resistance (C/W)
