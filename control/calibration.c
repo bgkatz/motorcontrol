@@ -7,11 +7,10 @@
 
 
 #include "calibration.h"
-#include "hw_config.h"
+#include "board.h"
 #include "user_config.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include "usart.h"
 #include "math_ops.h"
 
 void order_phases(EncoderStruct *encoder, ControllerStruct *controller, CalStruct * cal, int loop_count){

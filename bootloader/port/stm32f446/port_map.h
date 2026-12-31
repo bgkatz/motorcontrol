@@ -2,7 +2,7 @@
  * port_map.h - memory map for the STM32F446RE motor controller
  * (https://github.com/bgkatz/3phase_integrated)
  *
- * Shared by the bootloader, the application (via Core/Inc/bootloader_if.h)
+ * Shared by the bootloader, the application (via boards/f446_3phase/bootloader_if.h)
  * and the PC simulation.  These addresses are baked into the bootloader:
  * changing them means re-flashing it over ST-Link.
  *
@@ -39,7 +39,7 @@
 #define BOOT_RAM_END			0x20020000u
 #define BOOT_REQ_ADDR			0x20000000u		// 2 words, excluded from both linker scripts' RAM region
 
-#define BOOT_BOARD_ID			0x46343401u		// 'F44' + board revision 1.  Must match BOARD_ID in hw_config.h
+#define BOOT_BOARD_ID			0x46343401u		// 'F44' + board revision 1.  
 
 #define BOOT_MAX_FRAME			8				// classic CAN
 #define BOOT_MAX_BLOCK			448				// bytes per block: 64 classic data frames, multiple of 8

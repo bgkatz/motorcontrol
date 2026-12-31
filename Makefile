@@ -51,7 +51,15 @@ endif
 ######################################
 # sources
 ######################################
+# control/ and drivers/ are hardware-independent; mcu/ implements the
+# platform/ interfaces on one MCU family; boards/$(BOARD)/board.h maps them
+# onto one board.  Core/ and Drivers/ are the F446 board's CubeMX project
+BOARD ?= f446_3phase
+
 C_SOURCES = \
+$(wildcard control/*.c) \
+$(wildcard drivers/*.c) \
+$(wildcard mcu/stm32f4/*.c) \
 $(wildcard Core/Src/*.c) \
 $(wildcard Drivers/STM32F4xx_HAL_Driver/Src/*.c)
 
@@ -71,6 +79,10 @@ C_DEFS = \
 -DSTM32F446xx
 
 C_INCLUDES = \
+-I. \
+-Icontrol \
+-Idrivers \
+-Iboards/$(BOARD) \
 -ICore/Inc \
 -IDrivers/STM32F4xx_HAL_Driver/Inc \
 -IDrivers/STM32F4xx_HAL_Driver/Inc/Legacy \
@@ -78,7 +90,7 @@ C_INCLUDES = \
 -IDrivers/CMSIS/Include
 
 ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections
-CFLAGS  = $(MCU) $(C_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
+CFLAGS  = $(MCU) $(C_DEFS) $(EXTRA_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
 
 # generate dependency information
 CFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"
@@ -148,16 +160,17 @@ flash: all
 ######################################
 # PC tests
 ######################################
-# The control sources built unmodified for the PC, against fake peripherals
-# (sim/stubs) and a motor model (sim/control_sim.c).  -ffp-contract=off keeps
-# the compiler from fusing multiply-adds, so every host computes the same bits
+# control/ built for the PC and linked with sim/control_sim.c, which
+# implements the platform/ interfaces around a motor model.  It uses the F446
+# board's constants.  -ffp-contract=off keeps the compiler from fusing
+# multiply-adds, so every host computes the same bits
 HOST_CC ?= cc
-SIM_SOURCES = $(addprefix Core/Src/,math_ops.c foc.c position_sensor.c can.c fsm.c calibration.c stm32f4xx_it.c) sim/control_sim.c
+SIM_SOURCES = $(wildcard control/*.c) sim/control_sim.c
 
 sim: $(BUILD_DIR)/sim/control_sim
-$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard Core/Inc/*.h sim/*.h sim/stubs/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
+$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard control/*.h platform/*.h sim/*.h boards/f446_3phase/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
 	mkdir -p $(BUILD_DIR)/sim
-	$(HOST_CC) -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -Isim/stubs -ICore/Inc $(SIM_SOURCES) -lm -o $@
+	$(HOST_CC) -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -I. -Icontrol -Iboards/f446_3phase $(SIM_SOURCES) -lm -o $@
 
 test: sim
 	$(MAKE) -C bootloader sim

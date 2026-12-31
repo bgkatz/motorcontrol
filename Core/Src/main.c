@@ -34,20 +34,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "structs.h"
 #include <stdio.h>
-#include <string.h>
-
-#include "position_sensor.h"
-#include "preference_writer.h"
-#include "hw_config.h"
-#include "user_config.h"
-#include "fsm.h"
-#include "drv8323.h"
-#include "foc.h"
-#include "math_ops.h"
-#include "calibration.h"
+#include "app.h"
+#include "version.h"
 #include "bootloader_if.h"
+#include "platform/system.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -62,7 +53,7 @@
 /* Private macro -------------------------------------------------------------*/
 /* USER CODE BEGIN PM */
 
-/* VERSION_NUM moved to main.h so can_read_variable() can report it over CAN */
+/* VERSION_NUM is in control/version.h */
 
 
 /* USER CODE END PM */
@@ -70,24 +61,6 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
-/* Flash Registers */
-float __float_reg[64];
-int __int_reg[256];
-PreferenceWriter prefs;
-
-int count = 0;
-
-/* Structs for control, etc */
-
-ControllerStruct controller;
-ObserverStruct observer;
-FSMStruct state;
-EncoderStruct comm_encoder;
-DRVStruct drv;
-CalStruct comm_encoder_cal;
-CANTxMessage can_tx;
-CANRxMessage can_rx;
 
 uint8_t Serial2RxBuffer[1];
 
@@ -182,159 +155,14 @@ int main(void)
    * all of init takes well under the ~4 s timeout */
   watchdog_init();
 
-  /* Load settings from flash */
-  preference_writer_load(&prefs);
-
-  /* First boot after the CAN bootloader was installed: the config was found
-   * where older firmware kept it (the flash now used for staging firmware
-   * updates).  Write it to its new home straight away, before an update can
-   * overwrite the old copy.  Nothing is running yet, so the erase stall is
-   * harmless. */
-  int config_moved = 0;
-  if(prefs.migrate){
-	  IWDG->KR = 0xAAAA;
-	  config_moved = preference_writer_save(&prefs) ? 1 : -1;
-	  IWDG->KR = 0xAAAA;
-  }
-
-  /* On an erased chip nothing was loaded and the registers are still zero from
-   * BSS - and zero is a legal-looking value for most of them, so the checks
-   * below cannot tell "never set" from "set to zero".  That matters: a zero
-   * I_MAX makes the overcurrent threshold zero, so current-sense noise latches
-   * a fault on the first control cycle and the FSM is forced back to
-   * FAULT_MODE before the menu can be used to fix it.  Mark everything unset
-   * so the sanitization supplies real defaults.
-   *
-   * ENCODER_LUT is deliberately left zeroed: zero is the correct "no
-   * correction" state until calibration runs. */
-  if(!prefs.loaded){
-	  for(int i = 0; i < 64; i++){__float_reg[i] = NAN;}
-	  E_ZERO = -1;
-	  M_ZERO = -1;
-	  CAN_ID = -1;
-	  CAN_MASTER = -1;
-	  CAN_TIMEOUT = -1;
-	  PHASE_ORDER = 0;
-  }
-
-  /* Sanitize configs in case flash is empty*/
-  if(E_ZERO==-1){E_ZERO = 0;}
-  if(M_ZERO==-1){M_ZERO = 0;}
-  if(isnan(I_BW) || I_BW==-1){I_BW = 1000;}
-  if(isnan(I_MAX) || I_MAX ==-1){I_MAX=40;}
-  if(isnan(I_FW_MAX) || I_FW_MAX ==-1){I_FW_MAX=0;}
-  if((CAN_ID < 0) || (CAN_ID > 127)){CAN_ID = 1;}			// 7-bit node ID - the upper 4 CAN ID bits are the opcode
-  if((CAN_MASTER < 0) || (CAN_MASTER > 127)){CAN_MASTER = 0;}
-  if(CAN_TIMEOUT==-1){CAN_TIMEOUT = 1000;}
-  if(isnan(R_NOMINAL) || R_NOMINAL==-1){R_NOMINAL = 0.0f;}
-  if(isnan(TEMP_MAX) || TEMP_MAX==-1){TEMP_MAX = 125.0f;}
-  if(isnan(I_MAX_CONT) || I_MAX_CONT==-1){I_MAX_CONT = 14.0f;}
-  if(isnan(I_CAL)||I_CAL==-1){I_CAL = 5.0f;}
-  if(isnan(PPAIRS) || PPAIRS==-1){PPAIRS = 21.0f;}
-  if(isnan(GR) || GR==-1){GR = 1.0f;}
-  if(isnan(KT) || KT==-1){KT = 1.0f;}
-  if(isnan(KP_MAX) || KP_MAX==-1){KP_MAX = 500.0f;}
-  if(isnan(KD_MAX) || KD_MAX==-1){KD_MAX = 5.0f;}
-  if(isnan(P_MAX)){P_MAX = 12.5f;}
-  if(isnan(P_MIN)){P_MIN = -12.5f;}
-  if(isnan(V_MAX)){V_MAX = 65.0f;}
-  if(isnan(V_MIN)){V_MIN = -65.0f;}
-  /* Not used by the control loop today, but must not be left as NaN */
-  if(isnan(R_PHASE)){R_PHASE = 0.0f;}
-  if(isnan(R_TH)){R_TH = 0.0f;}
-  if(isnan(C_TH)){C_TH = 0.0f;}
-  if(isnan(THETA_MIN)){THETA_MIN = 0.0f;}
-  if(isnan(THETA_MAX)){THETA_MAX = 0.0f;}
-
-  printf("\r\nFirmware Version Number: %.2f\r\n", VERSION_NUM);
-  if(config_moved == 1){printf("Stored config moved to its new flash location\r\n");}
-  if(config_moved == -1){printf("!!! Moving the stored config failed - will retry on the next boot !!!\r\n");}
-  if(RCC->CSR & RCC_CSR_IWDGRSTF){
-	  printf("!!! Last reset caused by the watchdog - control loop stopped running !!!\r\n");
-  }
-  __HAL_RCC_CLEAR_RESET_FLAGS();
-
-  /* Controller Setup */
-  init_controller_params(&controller);
-
-  /* calibration "encoder" zeroing */
-  memset(&comm_encoder_cal.cal_position, 0, sizeof(EncoderStruct));
-
-  /* commutation encoder setup */
-  comm_encoder.m_zero = M_ZERO;
-  comm_encoder.e_zero = E_ZERO;
-  comm_encoder.ppairs = PPAIRS;
-
-  if(EN_ENC_LINEARIZATION){memcpy(&comm_encoder.offset_lut, &ENCODER_LUT, sizeof(comm_encoder.offset_lut));}	// Copy the linearization lookup table
-  else{memset(&comm_encoder.offset_lut, 0, sizeof(comm_encoder.offset_lut));}
-  ps_warmup(&comm_encoder, 100);			// clear the noisy data when the encoder first turns on
-
-  //for(int i = 0; i<128; i++){printf("%d\r\n", comm_encoder.offset_lut[i]);}
-
-  /* Turn on ADCs.  Injected conversions on all three are triggered by the
-   * PWM timer update event (triple injected simultaneous mode) */
-  HAL_ADCEx_InjectedStart(&hadc2);
-  HAL_ADCEx_InjectedStart(&hadc3);
-  HAL_ADCEx_InjectedStart(&hadc1);	// master last: arms the TIM1 TRGO trigger
-
-  /* Turn on PWM.  The timer update event triggers current/voltage sampling,
-   * so it must be running before zero_current() below can sample anything */
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_2);
-  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_3);
-  controller.dtc_u = 0.0f;
-  controller.dtc_v = 0.0f;
-  controller.dtc_w = 0.0f;
-  set_dtc(&controller);				// command all phases low before the gate driver wakes up
-
-  /* DRV8323 setup */
-  HAL_GPIO_WritePin(DRV_CS, GPIO_PIN_SET ); 	// CS high
-  HAL_GPIO_WritePin(ENABLE_PIN, GPIO_PIN_SET );
-  HAL_Delay(1);
-  //drv_calibrate(drv);
-  HAL_Delay(1);
-  drv_write_DCR(drv, 0x0, DIS_GDF_EN, 0x0, PWM_MODE_3X, 0x0, 0x0, 0x0, 0x0, 0x1);
-  HAL_Delay(1);
-  int CSA_GAIN;
-  if(I_MAX <= 40.0f){CSA_GAIN = CSA_GAIN_40;}	// Up to 40A use 40X amplifier gain
-  else{CSA_GAIN = CSA_GAIN_20;}					// From 40-60A use 20X amplifier gain.  (Make this generic in the future)
-  drv_write_CSACR(drv, 0x0, 0x1, 0x0, CSA_GAIN_40, 0x0, 0x1, 0x1, 0x1, SEN_LVL_0_25);
-  HAL_Delay(1);
-  drv_write_CSACR(drv, 0x0, 0x1, 0x0, CSA_GAIN, 0x1, 0x0, 0x0, 0x0, SEN_LVL_0_25);
-  HAL_Delay(1);
-  zero_current(&controller);
-  HAL_Delay(1);
-  drv_write_OCPCR(drv, TRETRY_50US, DEADTIME_50NS, OCP_RETRY, OCP_DEG_8US, VDS_LVL_0_45);
-  HAL_Delay(1);
-  drv_disable_gd(drv);
-  controller.gate_drive_enabled = 0;
-  HAL_Delay(1);
-  printf("ADC A OFFSET: %d     ADC B OFFSET: %d\r\n", controller.adc_a_offset, controller.adc_b_offset);
-
-  /* CAN setup */
-  can_rx_init(&can_rx);
-  can_tx_init(&can_tx);
-  HAL_CAN_Start(&CAN_H); //start CAN.  RX is polled from the commutation interrupt
-
-  /* Set Interrupt Priorities */
-  HAL_NVIC_SetPriority(PWM_ISR, 0x0,0x0); // commutation > communication
-
-  /* Start the FSM */
-  state.state = MENU_MODE;
-  state.next_state = MENU_MODE;
-  state.ready = 1;
-  state.print_pending = 1;	// print the menu on power-up
-
-
-  /* Turn on interrupts */
-  HAL_UART_Receive_IT(&huart2, (uint8_t *)Serial2RxBuffer, 1);
-  HAL_TIM_Base_Start_IT(&htim1);
+  /* Everything from here on is board-independent (control/app.c) */
+  app_load_config();
+  app_start();
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  int main_loop_count = 0;
   while (1)
   {
 	  HAL_Delay(1);
@@ -343,22 +171,8 @@ int main(void)
 	   * be left disarmed by a HAL error path; this notices and restarts it */
 	  serial_rx_keepalive();
 
-	  /* Slow state machine work: printing, flash saves.  All of it was moved
-	   * out of the interrupts so it can't stall commutation */
-	  run_fsm_slow(&state);
-
-	  /* Check the DRV8323 fault registers every ~100 ms.  The SPI reads happen
-	   * with the commutation interrupt masked, so they can't collide with the
-	   * gate enable/disable SPI writes done on state transitions.  Printing
-	   * happens after the interrupt is re-enabled, since it's slow. */
-	  if(++main_loop_count >= 100){
-		  main_loop_count = 0;
-		  HAL_NVIC_DisableIRQ(PWM_ISR);
-		  uint16_t drv_fsr1 = drv_read_FSR1(drv);
-		  uint16_t drv_fsr2 = drv_read_FSR2(drv);
-		  HAL_NVIC_EnableIRQ(PWM_ISR);
-		  drv_print_fault_codes(drv_fsr1, drv_fsr2);
-	  }
+	  /* Printing, flash saves, gate driver fault polling */
+	  app_slow_loop();
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */

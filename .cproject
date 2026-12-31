@@ -90,6 +90,10 @@
                                     <listOptionValue builtIn="false" value="../Drivers/STM32F4xx_HAL_Driver/Inc"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Core/Inc"/>
+                                    <listOptionValue builtIn="false" value=".."/>
+                                    <listOptionValue builtIn="false" value="../control"/>
+                                    <listOptionValue builtIn="false" value="../drivers"/>
+                                    <listOptionValue builtIn="false" value="../boards/f446_3phase"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Drivers/CMSIS/Device/ST/STM32F4xx/Include"/>
                                     									
@@ -124,6 +128,10 @@
                                     <listOptionValue builtIn="false" value="../Drivers/STM32F4xx_HAL_Driver/Inc"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Core/Inc"/>
+                                    <listOptionValue builtIn="false" value=".."/>
+                                    <listOptionValue builtIn="false" value="../control"/>
+                                    <listOptionValue builtIn="false" value="../drivers"/>
+                                    <listOptionValue builtIn="false" value="../boards/f446_3phase"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Drivers/CMSIS/Device/ST/STM32F4xx/Include"/>
                                     									
@@ -180,6 +188,9 @@
                         <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
                         						
                         <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Drivers"/>
+                        <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="control"/>
+                        <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="drivers"/>
+                        <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="mcu/stm32f4"/>
                         					
                     </sourceEntries>
                     				
@@ -280,6 +291,10 @@
                                     <listOptionValue builtIn="false" value="../Drivers/STM32F4xx_HAL_Driver/Inc"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Core/Inc"/>
+                                    <listOptionValue builtIn="false" value=".."/>
+                                    <listOptionValue builtIn="false" value="../control"/>
+                                    <listOptionValue builtIn="false" value="../drivers"/>
+                                    <listOptionValue builtIn="false" value="../boards/f446_3phase"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Drivers/CMSIS/Device/ST/STM32F4xx/Include"/>
                                     									
@@ -312,6 +327,10 @@
                                     <listOptionValue builtIn="false" value="../Drivers/STM32F4xx_HAL_Driver/Inc"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Core/Inc"/>
+                                    <listOptionValue builtIn="false" value=".."/>
+                                    <listOptionValue builtIn="false" value="../control"/>
+                                    <listOptionValue builtIn="false" value="../drivers"/>
+                                    <listOptionValue builtIn="false" value="../boards/f446_3phase"/>
                                     									
                                     <listOptionValue builtIn="false" value="../Drivers/CMSIS/Device/ST/STM32F4xx/Include"/>
                                     									
@@ -370,6 +389,9 @@
                         <entry excluding="Src/FlashWriter.cpp|Src/PrefrenceWriter.cpp|Inc/FlashWriter.h|Inc/PreferenceWriter.h" flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Core"/>
                         						
                         <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="Drivers"/>
+                        <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="control"/>
+                        <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="drivers"/>
+                        <entry flags="VALUE_WORKSPACE_PATH|RESOLVED" kind="sourcePath" name="mcu/stm32f4"/>
                         					
                     </sourceEntries>
                     				

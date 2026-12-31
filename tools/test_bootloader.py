@@ -155,7 +155,7 @@ class Node:
             self._app_frame(op, data)
 
     def _app_frame(self, op, data):
-        """What Core/Src/can.c does with these frames."""
+        """What control/can_protocol.c does with these frames."""
         reply_id = (0xE << 7) | self.node_id
         if op == 0x5 and len(data) >= 1 and data[0] == 23:
             self.out.append(((0xF << 7) | self.node_id, struct.pack("<ff", float(self.app_mode), float("nan"))))

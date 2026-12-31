@@ -6,60 +6,36 @@
  */
 
 #include "foc.h"
-#include "adc.h"
-#include "tim.h"
 #include "position_sensor.h"
 #include "math_ops.h"
-#include "hw_config.h"
+#include "board.h"
 #include "user_config.h"
+#include "platform/pwm.h"
+#include "platform/adc.h"
 
 void set_dtc(ControllerStruct *controller){
-
-	/* Invert duty cycle if that's how hardware is configured */
-
-	float dtc_u = controller->dtc_u;
-	float dtc_v = controller->dtc_v;
-	float dtc_w = controller->dtc_w;
-
-	if(INVERT_DTC){
-		dtc_u = 1.0f - controller->dtc_u;
-		dtc_v = 1.0f - controller->dtc_v;
-		dtc_w = 1.0f - controller->dtc_w;
-	}
 	/* Handle phase order swapping so that voltage/current/torque match encoder direction */
-	if(!PHASE_ORDER){
-		__HAL_TIM_SET_COMPARE(&TIM_PWM, TIM_CH_U, ((TIM_PWM.Instance->ARR))*dtc_u);
-		__HAL_TIM_SET_COMPARE(&TIM_PWM, TIM_CH_V, ((TIM_PWM.Instance->ARR))*dtc_v);
-		__HAL_TIM_SET_COMPARE(&TIM_PWM, TIM_CH_W, ((TIM_PWM.Instance->ARR))*dtc_w);
-	}
-	else{
-		__HAL_TIM_SET_COMPARE(&TIM_PWM, TIM_CH_V, ((TIM_PWM.Instance->ARR))*dtc_u);
-		__HAL_TIM_SET_COMPARE(&TIM_PWM, TIM_CH_U, ((TIM_PWM.Instance->ARR))*dtc_v);
-		__HAL_TIM_SET_COMPARE(&TIM_PWM, TIM_CH_W, ((TIM_PWM.Instance->ARR))*dtc_w);
-	}
+	if(!PHASE_ORDER){pwm_set_duty(controller->dtc_u, controller->dtc_v, controller->dtc_w);}
+	else{pwm_set_duty(controller->dtc_v, controller->dtc_u, controller->dtc_w);}
 }
 
 void analog_sample (ControllerStruct *controller){
-	/* Phase current and bus voltage conversions are hardware-triggered by the
-	 * PWM timer update event (triple injected simultaneous mode), so they are
-	 * sampled at the same point in the PWM cycle every loop, in the middle of
-	 * the low-side conduction window - the same event that runs this interrupt.
-	 * The conversion finishes within a microsecond of the interrupt starting,
-	 * so just wait for it.  If it never finishes (ADC or trigger
-	 * misconfiguration), the watchdog resets the chip. */
-	while(!__HAL_ADC_GET_FLAG(&ADC_CH_MAIN, ADC_FLAG_JEOC)){;}
-	__HAL_ADC_CLEAR_FLAG(&ADC_CH_MAIN, ADC_FLAG_JEOC);
+	/* Phase current and bus voltage conversions are triggered by the PWM
+	 * timer, so they are sampled at the same point in the PWM cycle every
+	 * loop - the same event that runs the control interrupt */
+	AdcSample sample;
+	adc_sample(&sample);
 
 	/* Handle phase order swapping so that voltage/current/torque match encoder direction */
 	if(!PHASE_ORDER){
-		controller->adc_a_raw = ADC_CH_IA.Instance->JDR1;
-		controller->adc_b_raw = ADC_CH_IB.Instance->JDR1;
+		controller->adc_a_raw = sample.i_u;
+		controller->adc_b_raw = sample.i_v;
 	}
 	else{
-		controller->adc_a_raw = ADC_CH_IB.Instance->JDR1;
-		controller->adc_b_raw = ADC_CH_IA.Instance->JDR1;
+		controller->adc_a_raw = sample.i_v;
+		controller->adc_b_raw = sample.i_u;
 	}
-	controller->adc_vbus_raw = ADC_CH_VBUS.Instance->JDR1;
+	controller->adc_vbus_raw = sample.v_bus;
 	controller->v_bus = (float)controller->adc_vbus_raw*V_SCALE;
 	/* Filtered here rather than in commutate() so it tracks in every state.
 	 * It used to be updated only while commutating, which left it stuck at its
@@ -146,8 +122,7 @@ void init_controller_params(ControllerStruct *controller){
     controller->k_q = K_SCALE*I_BW;
     controller->ki_fw = .1f*controller->ki_d;
     controller->flux_linkage = KT/(1.5f*PPAIRS);
-    if(I_MAX <= 40.0f){controller->i_scale = I_SCALE;}
-    else{controller->i_scale = 2.0f*I_SCALE;}
+    controller->i_scale = adc_current_scale(I_MAX);
     controller->fault = 0;
     /* Gross overcurrent latch threshold.  Note that at 40X CSA gain the sense
      * range (~41 A) can clip below 1.5*I_MAX - measurement saturation then
@@ -158,9 +133,7 @@ void init_controller_params(ControllerStruct *controller){
 
 void reset_foc(ControllerStruct *controller){
 
-	TIM_PWM.Instance->CCR3 = ((TIM_PWM.Instance->ARR))*(0.5f);
-	TIM_PWM.Instance->CCR1 = ((TIM_PWM.Instance->ARR))*(0.5f);
-	TIM_PWM.Instance->CCR2 = ((TIM_PWM.Instance->ARR))*(0.5f);
+	pwm_set_duty(0.5f, 0.5f, 0.5f);
     controller->i_d_des = 0;
     controller->i_q_des = 0;
     controller->i_d = 0;

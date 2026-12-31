@@ -8,18 +8,13 @@
 #include <string.h>
 #include "position_sensor.h"
 #include "math_ops.h"
-#include "hw_config.h"
+#include "board.h"
+#include "platform/encoder.h"
 #include "user_config.h"
 
 void ps_warmup(EncoderStruct * encoder, int n){
 	/* Hall position sensors noisy on startup.  Take a bunch of samples to clear this data */
-	for(int i = 0; i<n; i++){
-		encoder->spi_tx_word = 0x0000;
-		HAL_GPIO_WritePin(ENC_CS, GPIO_PIN_RESET ); 	// CS low
-		HAL_SPI_TransmitReceive(&ENC_SPI, (uint8_t*)encoder->spi_tx_buff, (uint8_t *)encoder->spi_rx_buff, 1, 100);
-		while( ENC_SPI.State == HAL_SPI_STATE_BUSY );  					// wait for transmission complete
-		HAL_GPIO_WritePin(ENC_CS, GPIO_PIN_SET ); 	// CS high
-	}
+	for(int i = 0; i<n; i++){encoder_read();}
 }
 
 void ps_sample(EncoderStruct * encoder, float dt){
@@ -32,13 +27,7 @@ void ps_sample(EncoderStruct * encoder, float dt){
 	encoder->old_angle = encoder->angle_singleturn;
 	for(int i = N_POS_SAMPLES-1; i>0; i--){encoder->count_buff[i] = encoder->count_buff[i-1];}
 
-	/* SPI read/write */
-	encoder->spi_tx_word = ENC_READ_WORD;
-	HAL_GPIO_WritePin(ENC_CS, GPIO_PIN_RESET ); 	// CS low
-	HAL_SPI_TransmitReceive(&ENC_SPI, (uint8_t*)encoder->spi_tx_buff, (uint8_t *)encoder->spi_rx_buff, 1, 100);
-	while( ENC_SPI.State == HAL_SPI_STATE_BUSY );  					// wait for transmission complete
-	HAL_GPIO_WritePin(ENC_CS, GPIO_PIN_SET ); 	// CS high
-	encoder->raw = encoder ->spi_rx_word;
+	encoder->raw = encoder_read();
 
 	/* Linearization */
 	int off_1 = encoder->offset_lut[(encoder->raw)>>9];				// lookup table lower entry

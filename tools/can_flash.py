@@ -25,7 +25,7 @@ import zlib
 
 import fw_image
 
-# --- protocol constants: mirror bootloader/common/boot_shared.h and Core/Inc/can.h ---
+# --- protocol constants: mirror bootloader/common/boot_shared.h and control/can_protocol.h ---
 OP_CMD, OP_REPLY = 0xD, 0xE
 OP_READ_VARS, OP_CONTROL, OP_TELEMETRY = 0x5, 0x6, 0xF
 CAN_VAR_MODE = 23

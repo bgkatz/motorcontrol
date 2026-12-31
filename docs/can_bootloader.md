@@ -131,7 +131,7 @@ There is no authentication: anything on the bus that can command a motor can als
 | `tools/can_flash.py` | host tool |
 | `tools/fw_image.py` | stamps size/CRC into an image; merges binaries into a `.hex` |
 | `tools/test_bootloader.py` | fault-injection tests (`make test`) |
-| `Core/Inc/bootloader_if.h` | the application's include of the shared definitions |
+| `boards/f446_3phase/bootloader_if.h` | the application's include of the shared definitions |
 
 Application side: `can_boot_cmd` (`can.c`) answers GET_INFO and ENTER from the control interrupt; the restart itself happens in `run_fsm_slow` (`fsm.c`) via `bootloader_pending`. The image header is defined in `main.c`.
 

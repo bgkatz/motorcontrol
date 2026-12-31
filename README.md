@@ -27,4 +27,4 @@ Downgrading to pre-2.1 firmware is not supported.
 Also still builds with ST's Cube IDE:
 https://www.st.com/en/development-tools/stm32cubeide.html
 
-Most hardware configuration can be done through hw_config.h
+Most hardware configuration can be done through boards/f446_3phase/board.h
