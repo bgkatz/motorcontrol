@@ -274,9 +274,9 @@
 	    printf("\r\n Motor:\r\n");
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "g", "Gear Ratio", "0", "-", GR);
 	    printf(" %-4s %-31s %-5s %-6s %.5f\n\r", "k", "Torque Constant (N-m/A)", "0", "-", KT);
-	    printf(" %-4s %-31s %-5s %-6s %.5f\n\r", "r", "Phase Resistance (ohm)", "0", "100", R_PHASE);
-	    printf(" %-4s %-31s %-5s %-6s %.2f\n\r", "n", "D-axis Inductance (uH)", "0", "100000", L_D*1e6f);
-	    printf(" %-4s %-31s %-5s %-6s %.2f\n\r", "o", "Q-axis Inductance (uH)", "0", "100000", L_Q*1e6f);
+	    printf(" %-4s %-31s %-5s %-6s %.5f\n\r", "r", "Phase Resistance (ohm)", "0", "10", R_PHASE);
+	    printf(" %-4s %-31s %-5s %-6s %.2f\n\r", "n", "D-axis Inductance (uH)", "0", "10000", L_D*1e6f);
+	    printf(" %-4s %-31s %-5s %-6s %.2f\n\r", "o", "Q-axis Inductance (uH)", "0", "10000", L_Q*1e6f);
 	    printf("      (r, n and o all set: current loop gains from them.  Any 0: default gains)\n\r");
 	    printf("\r\n Control:\r\n");
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "b", "Current Bandwidth (Hz)", "100", "2000", I_BW);
@@ -354,15 +354,15 @@
 			 printf("KT set to %f\r\n", KT);
 			 break;
 		 case 'r':
-			 R_PHASE = fmaxf(fminf(atof(fsmstate->cmd_buff), 100.0f), 0.0f);		// fmaxf/fminf also turn a NaN into the limit
+			 R_PHASE = motor_constant(atof(fsmstate->cmd_buff), R_PHASE_LIMIT);
 			 printf("R_PHASE set to %f\r\n", R_PHASE);
 			 break;
 		 case 'n':
-			 L_D = 1e-6f*fmaxf(fminf(atof(fsmstate->cmd_buff), 100000.0f), 0.0f);
+			 L_D = motor_constant(1e-6f*atof(fsmstate->cmd_buff), L_PHASE_LIMIT);
 			 printf("L_D set to %f uH\r\n", L_D*1e6f);
 			 break;
 		 case 'o':
-			 L_Q = 1e-6f*fmaxf(fminf(atof(fsmstate->cmd_buff), 100000.0f), 0.0f);
+			 L_Q = motor_constant(1e-6f*atof(fsmstate->cmd_buff), L_PHASE_LIMIT);
 			 printf("L_Q set to %f uH\r\n", L_Q*1e6f);
 			 break;
 		 case 'u':

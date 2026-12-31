@@ -121,9 +121,9 @@ void app_load_config(void){
 	 * loop then keeps its default gains (init_controller_params).  No
 	 * firmware before these were used ever wrote them, so an old config has
 	 * NaN (erased flash) or zero here */
-	if(!(R_PHASE > 0.0f) || isinf(R_PHASE)){R_PHASE = 0.0f;}
-	if(!(L_D > 0.0f) || isinf(L_D)){L_D = 0.0f;}
-	if(!(L_Q > 0.0f) || isinf(L_Q)){L_Q = 0.0f;}
+	R_PHASE = motor_constant(R_PHASE, R_PHASE_LIMIT);
+	L_D = motor_constant(L_D, L_PHASE_LIMIT);
+	L_Q = motor_constant(L_Q, L_PHASE_LIMIT);
 	if(DQ_TABLE_EN != 1){DQ_TABLE_EN = 0;}		// never written by older firmware: -1 on an erased chip
 	/* Not used by the control loop today, but must not be left as NaN */
 	if(isnan(R_TH)){R_TH = 0.0f;}

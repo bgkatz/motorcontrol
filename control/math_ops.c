@@ -92,3 +92,12 @@ float cos_lut(float theta){
 	sincos_lut(theta, &s, &c);
 	return c;
 }
+
+float motor_constant(float x, float limit){
+	/* A resistance or inductance from the setup screen or a stored config:
+	 * 0 means "not set".  NaN, infinity and anything not positive become 0
+	 * (a clamp with fminf/fmaxf would turn a NaN into the upper limit) and
+	 * the rest is capped at limit */
+	if(!(x > 0.0f) || isinf(x)){return 0.0f;}
+	return x > limit ? limit : x;
+}
