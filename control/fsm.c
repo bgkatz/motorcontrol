@@ -61,7 +61,7 @@
 
 			 break;
 
-		 case MOTOR_MODE:
+		 case MOTOR_MODE:{
 			 /* If CAN has timed out, reset all commands */
 			 /* CAN_TIMEOUT is in 25 us units; the counter is in control cycles */
 			 int timeout_cycles = (int)((float)CAN_TIMEOUT*(CAN_TIMEOUT_TICK/DT));
@@ -78,6 +78,7 @@
 			  * overflow during long sessions with the CAN watchdog disabled */
 			 if(controller.timeout <= timeout_cycles){controller.timeout++;}
 			 break;
+		 }
 
 		 case SETUP_MODE:
 			 break;

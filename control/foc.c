@@ -82,12 +82,20 @@ void dq0(float theta, float a, float b, float c, float *d, float *q){
     }
 
 void svm(float v_max, float u, float v, float w, float *dtc_u, float *dtc_v, float *dtc_w){
-    /* Space Vector Modulation
-     u,v,w amplitude = v_bus for full modulation depth */
+    /* Space Vector Modulation.  u, v, w are phase voltages in volts; v_max is
+     the largest phase amplitude, v_bus*(DTC_MAX-DTC_MIN)/sqrt(3), at which
+     the duty cycles span DTC_MIN..DTC_MAX.
+
+     With the min/max offset removed, a phase amplitude V peaks at V*sqrt(3)/2,
+     so that span needs scale = (DTC_MAX-DTC_MIN)/(sqrt(3)*v_max), which is
+     1/v_bus: a duty difference times the bus voltage is then the line-to-line
+     voltage asked for.  (Until 2026-12 the scale was 0.5/v_max: the voltage
+     applied was 0.92 of the command and the duty cycles stopped at 0.037 and
+     0.903.) */
 
     float v_offset = (fminf3(u, v, w) + fmaxf3(u, v, w))*0.5f;
     float v_midpoint = .5f*(DTC_MAX+DTC_MIN);
-    float scale = v_max > 0.0f ? .5f*OVERMODULATION/v_max : 0.0f;	// no drive voltage until the bus voltage measurement is valid
+    float scale = v_max > 0.0f ? SQRT1_3*(DTC_MAX-DTC_MIN)*OVERMODULATION/v_max : 0.0f;	// no drive voltage until the bus voltage measurement is valid
 
     *dtc_u = fast_fminf(fast_fmaxf(((u - v_offset)*scale + v_midpoint ), DTC_MIN), DTC_MAX);
     *dtc_v = fast_fminf(fast_fmaxf(((v - v_offset)*scale + v_midpoint ), DTC_MIN), DTC_MAX);
@@ -309,9 +317,9 @@ void current_reference(ControllerStruct *controller){
 	float dir = w < 0.0f ? -1.0f : 1.0f;
 	float speed = w*dir;
 	float r = R_PHASE > 0.0f ? R_PHASE : dq_table_r_phase();
-	/* The modulator (svm) reaches a phase voltage amplitude of v_bus/2 at its
-	 * limit; the table gets a little less, to leave the current loop room */
-	float v_phase_max = DQ_TABLE_V_MARGIN*0.5f*OVERMODULATION*controller->v_bus_filt;
+	/* The modulator's limit is commutate's v_max; the table gets a little
+	 * less, to leave the current loop room */
+	float v_phase_max = DQ_TABLE_V_MARGIN*OVERMODULATION*controller->v_bus_filt*(DTC_MAX-DTC_MIN)*SQRT1_3;
 	float pct;
 	if(controller->throttle_mode){
 		pct = controller->throttle*dir;

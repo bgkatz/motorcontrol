@@ -113,8 +113,22 @@ def sanity(lines):
         if v_max <= 0.0:
             ok &= check(du == dv == dw, "svm drives with no bus voltage")
         elif all(DTC_MIN < x < DTC_MAX for x in (du, dv, dw)):
-            worst = max(worst, abs((du - dv) - (u - v) * 0.5 / v_max), abs((dv - dw) - (v - w) * 0.5 / v_max))
+            k = (DTC_MAX - DTC_MIN) / (math.sqrt(3.0) * v_max)      # = 1 / v_bus: duty difference x bus voltage = line-to-line volts
+            worst = max(worst, abs((du - dv) - (u - v) * k), abs((dv - dw) - (v - w) * k))
     ok &= check(worst < 1e-5, "svm line-to-line error %.2e" % worst)
+
+    # the voltage the firmware says it applies is the voltage the motor model needs
+    # (0.10 ohm, 60 uH, 0.004 Wb, 7 pole pairs), at speed in the velocity scenario
+    worst, n = 0.0, 0
+    for r in records(lines, "vel"):
+        th, w, i_d, i_q = [f32(x) for x in r[4:8]]
+        v_d, v_q = f32(r[15]), f32(r[16])
+        w_e = 7.0 * w
+        need = math.hypot(0.10 * i_d - w_e * 60e-6 * i_q, 0.10 * i_q + w_e * (0.004 + 60e-6 * i_d))
+        if need > 0.8:
+            worst = max(worst, abs(math.hypot(v_d, v_q) / need - 1.0))
+            n += 1
+    ok &= check(n >= 10 and worst < 0.06, "commanded voltage vs the motor's (%d records): worst %.1f %% apart" % (n, 100.0 * worst))
 
     # vector limit
     for r in records(lines, "limit"):
@@ -225,7 +239,8 @@ def rate_check():
 # (sim/tables/dq_psi_sim.h).  The motor model, as in sim/control_sim.c:
 M_PP, M_R, M_L, M_FLUX, M_B = 7.0, 0.10, 60e-6, 0.004, 1e-3
 TABLE_I_MAX = 40.0
-TABLE_V_MARGIN = 0.95           # DQ_TABLE_V_MARGIN: the table plans to use this much of v_bus/2
+TABLE_V_MARGIN = 0.95           # DQ_TABLE_V_MARGIN: the table plans to use this much of the modulator's limit
+V_LIMIT = (DTC_MAX - DTC_MIN)/math.sqrt(3.0)    # the modulator's limit: phase amplitude per volt of bus
 CHECK_FILE = os.path.join(HERE, "..", "sim", "tables", "dq_psi_sim_check.txt")
 
 
@@ -304,7 +319,7 @@ def table_check():
         tag, throttle = t[1], int(t[2])
         w, v_bus, cmd, i_d, i_q, v_d, v_q, t_cmd, t_avail, fw_d, fw_q = (float(x) for x in t[3:14])
         where = "%s %g at %g rad/s, %g V" % ("throttle" if throttle else "torque", cmd, w, v_bus)
-        v_lim = TABLE_V_MARGIN*0.5*v_bus
+        v_lim = TABLE_V_MARGIN*V_LIMIT*v_bus
         speed, mirror = abs(w), (-1.0 if w < 0 else 1.0)
         ok &= check(t[14] == "0", where + ": no fault")
         if tag == "soft_ov":
@@ -323,7 +338,7 @@ def table_check():
         else:
             # past the top speed on this side nothing fits: the table holds its
             # least-flux, zero-torque point, and the modulator's own limit holds
-            ok &= check(math.hypot(v_d, v_q) < 1.01*0.5*v_bus and abs(kt*i_q) < 0.02, where + ": held at no torque past the top speed")
+            ok &= check(math.hypot(v_d, v_q) < 1.01*V_LIMIT*v_bus and abs(kt*i_q) < 0.02, where + ": held at no torque past the top speed")
         # against the limits and the least-current point worked out from the motor model alone
         side = mirror*cmd if cmd != 0 else 1.0          # a zero command reports the motoring side
         best = most_torque(speed, v_lim, 1.0 if side > 0 else -1.0)
@@ -338,7 +353,7 @@ def table_check():
     ok &= check(abs(float(pos[1])) < 0.002 and pos[2] == "0", "position hold through the table: error %.5f rad" % float(pos[1]))
     run = [l.split() for l in out if l.startswith("table_runup")][0]
     w, i_d, i_q, t_avail = (float(x) for x in run[1:5])
-    v_lim = TABLE_V_MARGIN*12.0
+    v_lim = TABLE_V_MARGIN*V_LIMIT*24.0
     ok &= check(run[5] == "0" and w > 500.0 and i_d < -20.0 and abs(kt*i_q - M_B*w) < 0.02
                 and abs(M_B*w - abs(most_torque(w, v_lim, 1.0))) < 0.03,
                 "free run at full throttle settles in field weakening where the available torque meets the drag: %.0f rad/s" % w)
