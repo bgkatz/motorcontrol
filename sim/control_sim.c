@@ -1222,7 +1222,7 @@ static void scenario_table(void){
 	table_point("torque", 800.0, 24.0, 0, 1.5f, 150);
 	table_point("torque", -600.0, 24.0, 0, 0.4f, 150);
 	/* above the soft bus-voltage limit: no torque, field weakening kept */
-	table_point("soft_ov", 800.0, 41.0, 1, 1.0f, 150);
+	table_point("soft_ov", 1000.0, 41.0, 1, 1.0f, 150);
 
 	table_point("stop", 0.0, 24.0, 1, 0.0f, 50);
 	sim.w_hold = 0;

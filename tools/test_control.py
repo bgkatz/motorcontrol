@@ -342,7 +342,9 @@ def table_check():
         # against the limits and the least-current point worked out from the motor model alone
         side = mirror*cmd if cmd != 0 else 1.0          # a zero command reports the motoring side
         best = most_torque(speed, v_lim, 1.0 if side > 0 else -1.0)
-        ok &= check(abs(abs(t_avail) - abs(best)) < 0.01 + 0.02*abs(best),
+        # 0.02 N-m is 1.2 % of peak torque: near the top speed the envelope is steep in the
+        # flux limit and the table's linear interpolation between rows shows
+        ok &= check(abs(abs(t_avail) - abs(best)) < 0.02 + 0.02*abs(best),
                     where + ": available torque %.4f vs %.4f from the motor model" % (abs(t_avail), abs(best)))
         ref = least_current(mirror*t_cmd, speed, v_lim)
         if ref is not None:
