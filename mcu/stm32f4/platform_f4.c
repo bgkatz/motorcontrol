@@ -171,15 +171,28 @@ float adc_current_scale(float i_max){
 }
 
 /* ---- Encoder ---- */
+#define ENC_SPI_WAIT	2000	// polls before giving up on the encoder (well over a millisecond's worth of bus time)
+static inline void gpio_low(GPIO_TypeDef *port, uint16_t pin){port->BSRR = (uint32_t)pin << 16;}
+static inline void gpio_high(GPIO_TypeDef *port, uint16_t pin){port->BSRR = pin;}
+
 int encoder_read(void){
-	union{uint8_t buff[2]; uint16_t word;} tx, rx;
-	tx.word = ENC_READ_WORD;
-	rx.word = 0;
-	HAL_GPIO_WritePin(ENC_CS, GPIO_PIN_RESET ); 	// CS low
-	HAL_SPI_TransmitReceive(&ENC_SPI, tx.buff, rx.buff, 1, 100);
-	while( ENC_SPI.State == HAL_SPI_STATE_BUSY );  					// wait for transmission complete
-	HAL_GPIO_WritePin(ENC_CS, GPIO_PIN_SET ); 	// CS high
-	return rx.word;
+	/* One 16-bit word, straight on the registers: this runs in every control
+	 * interrupt, and HAL_SPI_TransmitReceive spent about 3 us of locking,
+	 * state and timeout bookkeeping on a 0.7 us transfer (measured).  The
+	 * waits are bounded so a dead bus cannot hold the interrupt: 0 comes
+	 * back, as it did from the HAL call on a timeout */
+	SPI_TypeDef *spi = ENC_SPI.Instance;
+	int word = 0;
+	if(!(spi->CR1 & SPI_CR1_SPE)){spi->CR1 |= SPI_CR1_SPE;}		// the HAL enables the peripheral only in its own transfers
+	while(spi->SR & SPI_SR_RXNE){(void)spi->DR;}					// nothing stale
+	gpio_low(ENC_CS);
+	spi->DR = ENC_READ_WORD;
+	for(int i = 0; i < ENC_SPI_WAIT; i++){
+		if(spi->SR & SPI_SR_RXNE){word = (int)(spi->DR & 0xFFFF); break;}
+	}
+	for(int i = 0; (i < ENC_SPI_WAIT) && (spi->SR & SPI_SR_BSY); i++){}	// last clock edge done before CS rises
+	gpio_high(ENC_CS);
+	return word;
 }
 
 /* ---- DRV8323 gate driver ---- */

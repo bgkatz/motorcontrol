@@ -22,13 +22,7 @@ void ps_sample(EncoderStruct * encoder, float dt){
 	/* updates EncoderStruct encoder with the latest sample
 	 * after elapsed time dt */
 
-	/* Shift around previous samples.  The buffer holds multi-turn positions in
-	 * integer counts, so velocity resolution doesn't degrade as the float
-	 * multi-turn angle gets large */
 	encoder->old_angle = encoder->angle_singleturn;
-	for(int i = N_POS_SAMPLES-1; i>0; i--){encoder->count_buff[i] = encoder->count_buff[i-1];}
-	isr_stamp(2);
-
 	encoder->raw = encoder_read();
 	isr_stamp(3);
 
@@ -67,17 +61,24 @@ void ps_sample(EncoderStruct * encoder, float dt){
 
 	/* Multi-turn position, exact in integer counts (good for +/-32768 turns
 	 * before overflowing), and in radians for the rest of the firmware */
-	encoder->count_buff[0] = count_wrapped + ENC_CPR*encoder->turns;
-	encoder->angle_multiturn = TWO_PI_F*((float)encoder->count_buff[0])/((float)ENC_CPR);
+	int count_multiturn = count_wrapped + ENC_CPR*encoder->turns;
+	encoder->angle_multiturn = TWO_PI_F*((float)count_multiturn)/((float)ENC_CPR);
+
+	/* Position history for the velocity, in integer counts so its resolution
+	 * doesn't degrade as the float multi-turn angle gets large.  A ring: the
+	 * new sample overwrites the oldest, and the slot after it is then the
+	 * oldest, N_POS_SAMPLES-1 cycles back */
+	encoder->count_head = encoder->count_head + 1 < N_POS_SAMPLES ? encoder->count_head + 1 : 0;
+	encoder->count_buff[encoder->count_head] = count_multiturn;
 	if(first_sample){	// fill the buffer on the first sample so velocity starts at zero, not with a spike
-		for(int i = 1; i<N_POS_SAMPLES; i++){encoder->count_buff[i] = encoder->count_buff[0];}
+		for(int i = 0; i<N_POS_SAMPLES; i++){encoder->count_buff[i] = count_multiturn;}
 	}
 
 	/* Velocity: finite difference of the integer counts.  Differencing counts
 	 * instead of the float angles keeps velocity resolution independent of how
 	 * far the multi-turn position is from zero */
 	/* (Tried a moving least-squares fit here; it wasn't any better than the simple difference) */
-	encoder->velocity = TWO_PI_F*((float)(encoder->count_buff[0] - encoder->count_buff[N_POS_SAMPLES-1]))
+	encoder->velocity = TWO_PI_F*((float)(count_multiturn - PS_OLDEST(encoder)))
 			/((float)ENC_CPR*dt*(float)(N_POS_SAMPLES-1));
 	encoder->elec_velocity = encoder->ppairs*encoder->velocity;
 

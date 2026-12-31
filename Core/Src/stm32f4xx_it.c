@@ -62,10 +62,9 @@
  * min/max window.  .late counts interrupts that started more than 1.5
  * periods after the one before, i.e. a missed cycle.
  * stage_last / stage_max: time from entry to each isr_stamp(n) in control/
- * (0 watchdog, 1 ADC, 2 velocity buffer shift, 3 encoder read, 4 rest of
+ * (0 watchdog, 1 ADC, 2 unused, 3 encoder read, 4 rest of
  * ps_sample, 5 fault check, 6 torque_control, 7 current_reference,
- * 8 commutate, 9 end of run_fsm, 10 CAN); run_* is to the end of the handler,
- * after the HAL timer handler.  A stage not passed keeps its old stage_last */
+ * 8 commutate, 9 end of run_fsm, 10 CAN); run_* is to the end of the handler.  A stage not passed keeps its old stage_last */
 volatile struct {
 	uint32_t run_last, run_min, run_max;		// entry to exit, cycles
 	uint32_t period_last, period_min, period_max;	// entry to entry, cycles
@@ -281,12 +280,21 @@ void TIM1_UP_TIM10_IRQHandler(void)
 #endif
 	control_isr();		// control/app.c
 
-  /* USER CODE END TIM1_UP_TIM10_IRQn 0 */
-  HAL_TIM_IRQHandler(&htim1);
-  /* USER CODE BEGIN TIM1_UP_TIM10_IRQn 1 */
+	/* Clear the update flag here and leave: HAL_TIM_IRQHandler below spends
+	 * about 1.1 us (measured) checking every timer flag to do the same, and
+	 * no HAL timer callback is used.  Cleared after control_isr, as the HAL
+	 * did, so an overrun still drops the cycle instead of running back to
+	 * back; the read-back makes sure the clear has landed before the return */
+	TIM1->SR = ~TIM_SR_UIF;
+	(void)TIM1->SR;
 #ifdef ISR_TIMING
 	isr_timing_exit(t_in);
 #endif
+	return;
+
+  /* USER CODE END TIM1_UP_TIM10_IRQn 0 */
+  HAL_TIM_IRQHandler(&htim1);
+  /* USER CODE BEGIN TIM1_UP_TIM10_IRQn 1 */
   /* USER CODE END TIM1_UP_TIM10_IRQn 1 */
 }
 
