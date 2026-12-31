@@ -51,8 +51,9 @@
 #define V_SCALE 			0.0128906f    // Bus volts per A/D Count
 #define DTC_MAX 			0.94f          	// Max duty cycle
 #define DTC_MIN 			0.0f          	// Min duty cycle
+#define PWM_PERIOD			.000025f		// PWM period, set by the timer's reload value (Core/Src/tim.c)
 #ifndef DT
-#define DT					.000025f		// Loop period: the PWM timer's update rate, set by its reload value (Core/Src/tim.c)
+#define DT					PWM_PERIOD		// Loop period.  A whole multiple of PWM_PERIOD: -DDT=.00005f runs the control loop every 2nd PWM period
 #endif
 #define EN_ENC_LINEARIZATION 1				// Enable/disable encoder linearization
 #define V_BUS_MAX			40.0f			// max drive voltage - torque command is cut above this (soft limit)
