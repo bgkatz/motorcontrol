@@ -235,6 +235,133 @@ def rate_check():
     return ok
 
 
+# d/q table checks, on the build with the simulation motor's table compiled in
+# (sim/tables/dq_psi_sim.h).  The motor model, as in sim/control_sim.c:
+M_PP, M_R, M_L, M_FLUX, M_B = 7.0, 0.10, 60e-6, 0.004, 1e-3
+TABLE_I_MAX = 40.0
+TABLE_V_MARGIN = 0.95           # DQ_TABLE_V_MARGIN: the table plans to use this much of the modulator's limit
+V_LIMIT = (DTC_MAX - DTC_MIN)/math.sqrt(3.0)    # the modulator's limit: phase amplitude per volt of bus
+CHECK_FILE = os.path.join(HERE, "..", "sim", "tables", "dq_psi_sim_check.txt")
+
+
+def motor_voltage(i_d, i_q, w):
+    """Steady-state phase voltage amplitude of the motor model."""
+    w_e = M_PP*w
+    return math.hypot(M_R*i_d - w_e*M_L*i_q, M_R*i_q + w_e*(M_FLUX + M_L*i_d))
+
+
+def least_current(torque, w, v_lim):
+    """(i_d, i_q) of least magnitude making `torque` within the voltage
+    limit, or None: brute force over i_d, independent of the table."""
+    i_q = torque/(1.5*M_PP*M_FLUX)
+    for k in range(0, 40001):
+        i_d = -k*0.001
+        if math.hypot(i_d, i_q) > TABLE_I_MAX:
+            return None
+        if motor_voltage(i_d, i_q, w) <= v_lim:
+            return i_d, i_q
+    return None
+
+
+def most_torque(w, v_lim, sign):
+    """The largest torque of that sign within the current and voltage limits."""
+    best = 0.0
+    for k in range(0, 4001):
+        i_d = -k*0.01
+        lo, hi = 0.0, math.sqrt(max(TABLE_I_MAX**2 - i_d**2, 0.0))
+        if motor_voltage(i_d, 0.0, w) > v_lim and motor_voltage(i_d, sign*hi, w) > v_lim:
+            continue
+        if motor_voltage(i_d, sign*hi, w) > v_lim:
+            for _ in range(40):             # voltage rises with |i_q| from the feasible end
+                mid = 0.5*(lo + hi)
+                if motor_voltage(i_d, sign*mid, w) <= v_lim:
+                    lo = mid
+                else:
+                    hi = mid
+            hi = lo
+        best = max(best, 1.5*M_PP*M_FLUX*hi)
+    return sign*best
+
+
+def table_check():
+    sim = SIM + "_table"
+    # 1. the table build with the table switched off is the default build
+    out = subprocess.run([sim], stdout=subprocess.PIPE, check=True).stdout.decode().splitlines()
+    base = subprocess.run([SIM], stdout=subprocess.PIPE, check=True).stdout.decode().splitlines()
+    keep = lambda lines: [l for l in lines if not l.startswith("console ")]     # the setup screen has one more line
+    ok = check(keep(out) == keep(base), "a build with a d/q table, table switched off, behaves as a build without one")
+
+    # 2. the C lookup the firmware uses against the generator's own float64 lookup
+    with open(CHECK_FILE) as f:
+        rows = [[float(x) for x in l.split()] for l in f if not l.startswith("#")]
+    feed = "".join("%.9g %.9g %.9g %.9g\n" % tuple(r[:4]) for r in rows)
+    got = subprocess.run([sim, "lookup"], input=feed.encode(), stdout=subprocess.PIPE, check=True).stdout.decode().splitlines()
+    worst = 0.0
+    for r, g in zip(rows, got):
+        i_d, i_q, torque, env = (float(x) for x in g.split())
+        pct, t_hi, t_lo = r[2], r[6], r[7]
+        want_env = t_lo if pct < 0 else t_hi
+        worst = max(worst, abs(i_d - r[4]), abs(i_q - r[5]), 40.0*abs(env - want_env), 40.0*abs(torque - abs(pct)*want_env))
+    ok &= check(len(got) == len(rows) and worst < 0.02,
+                "C lookup vs the generator's lookup over %d points: worst difference %.4f A (torque scaled to amps)" % (len(rows), worst))
+
+    # 3. the firmware driving the motor model through the table
+    out = subprocess.run([sim, "table"], stdout=subprocess.PIPE, check=True).stdout.decode().splitlines()
+    status = [l.split() for l in out if l.startswith("table_status")][0]
+    ok &= check(status[1:4] == ["1", "1", "2"], "table present and in use")
+    kt = 1.5*M_PP*M_FLUX
+    n = 0
+    for l in out:
+        t = l.split()
+        if t[0] != "table" or t[1] == "stop":
+            continue
+        n += 1
+        tag, throttle = t[1], int(t[2])
+        w, v_bus, cmd, i_d, i_q, v_d, v_q, t_cmd, t_avail, fw_d, fw_q = (float(x) for x in t[3:14])
+        where = "%s %g at %g rad/s, %g V" % ("throttle" if throttle else "torque", cmd, w, v_bus)
+        v_lim = TABLE_V_MARGIN*V_LIMIT*v_bus
+        speed, mirror = abs(w), (-1.0 if w < 0 else 1.0)
+        ok &= check(t[14] == "0", where + ": no fault")
+        if tag == "soft_ov":
+            ok &= check(t_cmd == 0.0 and abs(i_q) < 0.3 and i_d < -5.0, where + ": above V_BUS_MAX no torque, field weakening kept")
+            continue
+        # what the firmware says it is doing
+        if throttle:
+            ok &= check(abs(t_cmd - cmd*abs(t_avail)) < 0.005, where + ": torque command is the throttle times the available torque")
+        else:
+            ok &= check(abs(t_cmd - max(min(cmd, abs(t_avail)), -abs(t_avail))) < 0.005, where + ": torque command is the demand, limited to what is available")
+        # what the motor actually did
+        ok &= check(abs(kt*i_q - t_cmd) < 0.01 + 0.01*abs(t_cmd), where + ": motor torque %.4f vs commanded %.4f" % (kt*i_q, t_cmd))
+        ok &= check(math.hypot(i_d, i_q) < 1.01*TABLE_I_MAX, where + ": current within the limit")
+        if t_avail != 0.0:
+            ok &= check(math.hypot(v_d, v_q) < 1.01*v_lim, where + ": voltage %.2f within %.2f" % (math.hypot(v_d, v_q), v_lim))
+        else:
+            # past the top speed on this side nothing fits: the table holds its
+            # least-flux, zero-torque point, and the modulator's own limit holds
+            ok &= check(math.hypot(v_d, v_q) < 1.01*V_LIMIT*v_bus and abs(kt*i_q) < 0.02, where + ": held at no torque past the top speed")
+        # against the limits and the least-current point worked out from the motor model alone
+        side = mirror*cmd if cmd != 0 else 1.0          # a zero command reports the motoring side
+        best = most_torque(speed, v_lim, 1.0 if side > 0 else -1.0)
+        # 0.02 N-m is 1.2 % of peak torque: near the top speed the envelope is steep in the
+        # flux limit and the table's linear interpolation between rows shows
+        ok &= check(abs(abs(t_avail) - abs(best)) < 0.02 + 0.02*abs(best),
+                    where + ": available torque %.4f vs %.4f from the motor model" % (abs(t_avail), abs(best)))
+        ref = least_current(mirror*t_cmd, speed, v_lim)
+        if ref is not None:
+            ok &= check(abs(i_d - ref[0]) < 0.6 and abs(mirror*i_q - ref[1]) < 0.4,
+                        where + ": currents (%.2f, %.2f) vs least-current (%.2f, %.2f)" % (i_d, mirror*i_q, ref[0], ref[1]))
+    ok &= check(n == 54, "all table points ran (%d)" % n)
+    pos = [l.split() for l in out if l.startswith("table_position")][0]
+    ok &= check(abs(float(pos[1])) < 0.002 and pos[2] == "0", "position hold through the table: error %.5f rad" % float(pos[1]))
+    run = [l.split() for l in out if l.startswith("table_runup")][0]
+    w, i_d, i_q, t_avail = (float(x) for x in run[1:5])
+    v_lim = TABLE_V_MARGIN*V_LIMIT*24.0
+    ok &= check(run[5] == "0" and w > 500.0 and i_d < -20.0 and abs(kt*i_q - M_B*w) < 0.02
+                and abs(M_B*w - abs(most_torque(w, v_lim, 1.0))) < 0.03,
+                "free run at full throttle settles in field weakening where the available torque meets the drag: %.0f rad/s" % w)
+    return ok
+
+
 def main():
     out = subprocess.run([SIM], stdout=subprocess.PIPE, check=True).stdout.decode()
     lines = out.splitlines()
@@ -257,7 +384,10 @@ def main():
     rate = rate_check()
     if rate:
         print("  loop-rate check passed (20 and 10 kHz agree with 40 kHz)")
-    return 0 if (same and sane and rate) else 1
+    table = table_check()
+    if table:
+        print("  d/q table checks passed")
+    return 0 if (same and sane and rate and table) else 1
 
 
 if __name__ == "__main__":

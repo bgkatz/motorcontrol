@@ -10,6 +10,7 @@
 #include "math_ops.h"
 #include "board.h"
 #include "tuning.h"
+#include "dq_table.h"
 #include "user_config.h"
 #include "platform/pwm.h"
 #include "platform/adc.h"
@@ -144,6 +145,9 @@ void init_controller_params(ControllerStruct *controller){
 		controller->k_q = K_SCALE*I_BW;
 	}
     controller->ki_fw = .1f*KI_D;
+    /* The d/q table is used when this build has one, the config turns it on,
+     * and it was made for a current this board is set up to allow */
+    controller->dq_table_on = dq_table_present() && (DQ_TABLE_EN == 1) && (dq_table_i_max() <= I_MAX);
     controller->flux_linkage = KT/(1.5f*PPAIRS);
     controller->i_scale = adc_current_scale(I_MAX);
     controller->fault = 0;
@@ -282,6 +286,69 @@ void commutate(ControllerStruct *controller, EncoderStruct *encoder)
     }
 
 
+void current_reference(ControllerStruct *controller){
+	/* Turns the torque demand into the d/q current references.  On entry
+	 * torque_control has set i_q_des from the torque law (clamped, and zeroed
+	 * above V_BUS_MAX) and i_d_des = 0.
+	 *
+	 * Without a table: i_q is the torque over KT, a throttle command is that
+	 * fraction of the current limit, and the field-weakening integrator adds
+	 * negative i_d at the voltage limit.
+	 *
+	 * With the d/q table: the table gives i_d and i_q for a fraction of the
+	 * torque available at this speed and bus voltage, and holds the voltage
+	 * limit itself, so the integrator is not used */
+	float over_voltage = controller->v_bus > V_BUS_MAX;
+	if(!controller->dq_table_on){
+		if(controller->throttle_mode){
+			controller->i_q_des = over_voltage ? 0.0f : controller->throttle*controller->i_max;
+		}
+		controller->t_cmd = controller->i_q_des*KT*GR;
+		controller->t_avail = (controller->i_q_des < 0.0f ? -controller->i_max : controller->i_max)*KT*GR;
+		field_weaken(controller);
+		return;
+	}
+
+	/* The table is for speed >= 0 with positive = motoring.  Turning the
+	 * other way is the mirror image: flip the command going in and i_q
+	 * coming out */
+	DqTableOut out;
+	float w = controller->dtheta_mech*GR;						// motor speed, mechanical rad/s
+	float dir = w < 0.0f ? -1.0f : 1.0f;
+	float speed = w*dir;
+	float r = R_PHASE > 0.0f ? R_PHASE : dq_table_r_phase();
+	/* The modulator's limit is commutate's v_max; the table gets a little
+	 * less, to leave the current loop room */
+	float v_phase_max = DQ_TABLE_V_MARGIN*OVERMODULATION*controller->v_bus_filt*(DTC_MAX-DTC_MIN)*SQRT1_3;
+	float pct;
+	if(controller->throttle_mode){
+		pct = controller->throttle*dir;
+	}
+	else{
+		/* A torque demand becomes a fraction of the envelope.  The envelope
+		 * is what the last lookup on that side returned: it moves only with
+		 * speed and bus voltage, so it is one cycle old at most, and the
+		 * lookup clamps the fraction, so the limit holds regardless */
+		float torque = controller->i_q_des*KT*dir;				// motor side, positive = motoring
+		float side = torque < 0.0f ? -1.0f : 1.0f;
+		if((side != controller->dq_side) || !(controller->dq_env > 0.0f)){
+			dq_table_lookup(v_phase_max, speed, side, r, &out);
+			controller->dq_env = fabsf(out.torque_envelope);
+		}
+		pct = controller->dq_env > 0.0f ? torque/controller->dq_env : 0.0f;
+		pct = fast_fmaxf(fast_fminf(pct, 1.0f), -1.0f);
+	}
+	if(over_voltage){pct = 0.0f;}								// no torque, but keep the field weakening the speed needs
+	dq_table_lookup(v_phase_max, speed, pct, r, &out);
+	controller->dq_env = fabsf(out.torque_envelope);
+	controller->dq_side = pct < 0.0f ? -1.0f : 1.0f;
+	controller->i_d_des = out.i_d;
+	controller->i_q_des = dir*out.i_q;
+	controller->t_cmd = dir*out.torque*GR;
+	controller->t_avail = dir*out.torque_envelope*GR;
+	controller->fw_int = 0.0f;
+}
+
 void torque_control(ControllerStruct *controller){
 	controller->t_ff_filt = (1.0f-T_FF_FILT_ALPHA)*controller->t_ff_filt + T_FF_FILT_ALPHA*controller->t_ff;
     float torque_des = controller->kp*(controller->p_des - controller->theta_mech) + controller->t_ff_filt + controller->kd*(controller->v_des - controller->dtheta_mech);
@@ -326,4 +393,6 @@ void zero_commands(ControllerStruct * controller){
 	controller->p_des = 0;
 	controller->v_des = 0;
 	controller->i_q_des = 0;
+	controller->throttle = 0;
+	controller->throttle_mode = 0;
 }

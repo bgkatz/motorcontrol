@@ -24,6 +24,13 @@
 #define VBUS_FILT_ALPHA		PER_CYCLE(.1f)		// 1st order bus voltage filter; 250 us
 #define T_FF_FILT_ALPHA		PER_CYCLE(.1f)		// 1st order feed-forward torque command filter; 250 us
 
+/* d/q table: the fraction of the modulator's voltage limit the table may plan
+ * to use.  The rest is the current loop's room to move.  A board can set its
+ * own in board.h */
+#ifndef DQ_TABLE_V_MARGIN
+#define DQ_TABLE_V_MARGIN	0.95f
+#endif
+
 /* The CAN command timeout (CAN_TIMEOUT, stored in the config and readable
  * over CAN) is in units of 25 us - control cycles of the first board */
 #define CAN_TIMEOUT_TICK	.000025f

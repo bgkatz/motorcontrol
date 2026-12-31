@@ -33,6 +33,7 @@
 #include <string.h>
 #include <math.h>
 
+#include "dq_table.h"
 #include "app.h"
 #include "structs.h"
 #include "math_ops.h"
@@ -79,6 +80,9 @@ static struct{
 	AdcSample adc;
 	int led, enable_pin;
 	int muted;						// scenario_rate: suppress the records
+	int enc_ideal;					// encoder with no nonlinearity
+	int w_hold;						// the shaft is held at w_m by a dynamometer
+	double v_d, v_q;				// the voltage the inverter applied last cycle
 	int booting;					// inside app_start(): no console capture, delays do nothing
 	uint32_t config[2][CONFIG_WORDS];	// the two config slots
 	uint32_t noise;					// LCG state for one count of ADC dither
@@ -251,7 +255,7 @@ static uint16_t encoder_raw(void){
 	det_sincos(2.0*th + 0.3, &s2, &c2);
 	double r = th*(1.0/TWO_PI);
 	r -= floor(r);
-	double counts = r*65536.0 + 120.0*s1 + 40.0*s2;		// the sensor's own nonlinearity, in counts
+	double counts = r*65536.0 + (sim.enc_ideal ? 0.0 : 120.0*s1 + 40.0*s2);		// the sensor's own nonlinearity, in counts
 	return (uint16_t)((long)floor(counts + 0.5) & 0xFFFF);
 }
 
@@ -304,8 +308,10 @@ static void motor_step(void){
 		sim.i_d *= 0.5;				// gates off: the current dies away through the body diodes
 		sim.i_q *= 0.5;
 	}
+	sim.v_d = v_d;
+	sim.v_q = v_q;
 	double torque = 1.5*M_PP*M_FLUX*sim.i_q;
-	sim.w_m += (torque - M_B*sim.w_m + sim.load)/M_J*(double)DT;
+	if(!sim.w_hold){sim.w_m += (torque - M_B*sim.w_m + sim.load)/M_J*(double)DT;}
 	sim.th_m += sim.w_m*(double)DT;
 }
 
@@ -925,6 +931,51 @@ static void scenario_gains(void){
 	boot();
 }
 
+static void scenario_throttle(void){
+	put("# throttle command: a fraction of the available torque (no d/q table in use)\n");
+	config_defaults();
+	world_reset(1);
+	boot();
+	run(10*ISR_PER_MS);
+	sim.muted = 1;
+	calibrate();
+	sim.muted = 0;
+	KT = (float)(1.5*M_PP*M_FLUX);
+	I_MAX = 10.0f;
+	boot();
+	run(10*ISR_PER_MS);
+	uint8_t fmt[2] = {CAN_VAR_T_CMD, CAN_VAR_T_AVAIL};
+	can_op(CAN_OP_SET_REPLY_FORMAT, fmt, 2);
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MOTOR_MODE);
+	run(4);
+	static const float steps[8] = {0.25f, 1.0f, 3.0f, -0.5f, -7.0f, 0.0f, NAN, 0.1f};	// 3 and -7 are clamped, NaN is ignored
+	for(int i = 0; i < 8; i++){
+		for(int k = 0; k < 10; k++){
+			can_float(CAN_OP_SET_THROTTLE, steps[i]);
+			run_recorded("throttle", 499, 499);
+		}
+		put("throttle_state %d", controller.throttle_mode);
+		pf(controller.throttle); pf(controller.t_cmd); pf(controller.t_avail); pf(can_read_variable(CAN_VAR_THROTTLE));
+		put("\n");
+	}
+	/* a torque-law command takes over from the throttle */
+	can_float(CAN_OP_SET_TFF, 0.05f);
+	run_recorded("throttle_tff", 2000, 500);
+	put("throttle_state %d", controller.throttle_mode); pf(controller.throttle); pf(controller.t_cmd); pf(controller.t_avail); put("\n");
+	/* and the command timeout zeroes a throttle like any other command */
+	can_float(CAN_OP_SET_THROTTLE, 0.5f);
+	run_recorded("throttle_timeout", 1600, 200);
+	put("throttle_state %d", controller.throttle_mode); pf(controller.throttle); pf(controller.t_cmd); pf(controller.t_avail); put("\n");
+	{
+		uint8_t bad[8] = {0};
+		can_op(CAN_OP_SET_THROTTLE, bad, 8);			// wrong length: ignored
+		put("throttle_state %d", controller.throttle_mode); pf(controller.throttle); put("\n");
+	}
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MENU_MODE);
+	run(4);
+	record("throttle_exit");
+}
+
 static void scenario_console(void){
 	put("# serial console: menu, setup commands, encoder display, zero\n");
 	config_defaults();
@@ -1075,7 +1126,136 @@ static void scenario_rate(void){
 	metric("vbus_filter_us", (double)cycles*(double)DT*1e6);
 }
 
+/* ------------------------------------------------------------------------
+ * d/q table checks: `control_sim_table table` and `control_sim_table lookup`
+ *
+ * For the build with the simulation motor's table compiled in
+ * (sim/tables/dq_psi_sim.h, made by tools/make_dq_table.py from the motor
+ * model's own constants).  Results are plain numbers, checked by
+ * tools/test_control.py against the motor model's equations and against the
+ * table generator's own lookup.
+ * ---------------------------------------------------------------------- */
+static void table_point(const char *tag, double w, double v_bus, int throttle, float cmd, long ms){
+	/* Hold the shaft at w with a dynamometer, command, settle, and average
+	 * what the motor did over the last 20 ms */
+	sim.w_hold = 1;
+	double sum[8] = {0};
+	long n = 0;
+	sim.muted = 1;
+	/* the dynamometer and the supply take 100 ms to get there, at zero throttle */
+	double w0 = sim.w_m, v0 = sim.v_bus;
+	for(int k = 1; k <= 100; k++){
+		if((k % 10) == 1){can_float(CAN_OP_SET_THROTTLE, 0.0f);}
+		sim.w_m = w0 + (w - w0)*(double)k/100.0;
+		sim.v_bus = v0 + (v_bus - v0)*(double)k/100.0;
+		run(ISR_PER_MS - ((k % 10) == 1));
+	}
+	for(long t = 0; t < ms; t += 10){
+		if(throttle){can_float(CAN_OP_SET_THROTTLE, cmd);}
+		else{can_float(CAN_OP_SET_TFF, cmd);}
+		for(long k = 0; k < 10*ISR_PER_MS - 1; k++){
+			run(1);
+			if(t >= ms - 20){
+				sum[0] += sim.i_d; sum[1] += sim.i_q; sum[2] += sim.v_d; sum[3] += sim.v_q;
+				sum[4] += (double)controller.t_cmd; sum[5] += (double)controller.t_avail;
+				sum[6] += (double)controller.i_d; sum[7] += (double)controller.i_q;
+				n++;
+			}
+		}
+	}
+	sim.muted = 0;
+	/* tag, command kind, speed, bus, command; the motor's own i_d i_q v_d v_q; the firmware's
+	 * torque command and available torque; the currents as the firmware measured them; fault */
+	put("table %s %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d\n", tag, throttle, w, v_bus, (double)cmd,
+			sum[0]/n, sum[1]/n, sum[2]/n, sum[3]/n, sum[4]/n, sum[5]/n, sum[6]/n, sum[7]/n, (int)controller.fault);
+}
+
+static void scenario_table(void){
+	sim.muted = 1;
+	config_defaults();
+	world_reset(1);
+	/* An ideal encoder.  With the nonlinear one the angle error at speed is
+	 * what limits field weakening, and this is a test of the table path */
+	sim.enc_ideal = 1;
+	boot();
+	run_ms(10);
+	update_fsm(&state, CAL_CMD);
+	run_ms(1);
+	for(long ms = 0; (state.state != MENU_MODE) && (ms < 40000); ms += 100){run_ms(100);}
+	KT = (float)(1.5*M_PP*M_FLUX);
+	R_PHASE = (float)M_R;
+	DQ_TABLE_EN = 1;
+	boot();
+	run_ms(10);
+	sim.tx_quiet = 1;
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MOTOR_MODE);
+	run_ms(1);
+	sim.muted = 0;
+	put("table_status %d %d %.9g %.9g\n", dq_table_present(), (int)controller.dq_table_on,
+			(double)can_read_variable(CAN_VAR_DQ_TABLE), (double)dq_table_i_max());
+
+	/* free shaft: position hold through the table */
+	sim.muted = 1;
+	float p0 = comm_encoder.angle_multiturn;
+	can_two_floats(CAN_OP_SET_GAINS, 2.0f, 0.02f);
+	hold_pv(p0 + 1.0f, 0.0f, 500);
+	sim.muted = 0;
+	can_two_floats(CAN_OP_SET_GAINS, 0.0f, 0.0f);
+	put("table_position %.9g %d\n", (double)comm_encoder.angle_multiturn - (double)(p0 + 1.0f), (int)controller.fault);
+
+	/* throttle over speed, both directions of rotation, motoring and regeneration */
+	static const double speeds[] = {0.0, 150.0, 300.0, 450.0, 600.0, 800.0, 1000.0, -450.0, -800.0};
+	static const float pcts[] = {1.0f, 0.5f, 0.0f, -0.5f, -1.0f};
+	for(unsigned i = 0; i < sizeof(speeds)/sizeof(speeds[0]); i++){
+		for(unsigned j = 0; j < sizeof(pcts)/sizeof(pcts[0]); j++){
+			table_point("throttle", speeds[i], 24.0, 1, pcts[j], 150);
+		}
+	}
+	/* a sagging and a high bus at speed */
+	table_point("bus", 600.0, 16.0, 1, 1.0f, 150);
+	table_point("bus", 600.0, 16.0, 1, -1.0f, 150);
+	table_point("bus", 600.0, 36.0, 1, 1.0f, 150);
+	/* torque commands: within the envelope, beyond it, and against the rotation */
+	table_point("torque", 300.0, 24.0, 0, 0.4f, 150);
+	table_point("torque", 600.0, 24.0, 0, 0.4f, 150);
+	table_point("torque", 600.0, 24.0, 0, -0.4f, 150);
+	table_point("torque", 800.0, 24.0, 0, 1.5f, 150);
+	table_point("torque", -600.0, 24.0, 0, 0.4f, 150);
+	/* above the soft bus-voltage limit: no torque, field weakening kept */
+	table_point("soft_ov", 1000.0, 41.0, 1, 1.0f, 150);
+
+	table_point("stop", 0.0, 24.0, 1, 0.0f, 50);
+	sim.w_hold = 0;
+	/* free shaft: full throttle runs up into field weakening and stays there */
+	sim.muted = 1;
+	for(long t = 0; t < 3000; t += 10){
+		can_float(CAN_OP_SET_THROTTLE, 1.0f);
+		run(10*ISR_PER_MS - 1);
+	}
+	sim.muted = 0;
+	put("table_runup %.9g %.9g %.9g %.9g %d\n", sim.w_m, sim.i_d, sim.i_q, (double)controller.t_avail, (int)controller.fault);
+}
+
+static void lookup_filter(void){
+	/* stdin: "vdc speed pct r_phase" per line.  stdout: the firmware's lookup */
+	double vdc, speed, pct, r;
+	while(scanf("%lf %lf %lf %lf", &vdc, &speed, &pct, &r) == 4){
+		DqTableOut o;
+		/* dq_table_lookup takes the phase voltage limit: the generator's
+		 * 0.95 * vdc / sqrt(3) for this table */
+		dq_table_lookup((float)(vdc*0.95/1.7320508075688772), (float)speed, (float)pct, (float)r, &o);
+		fprintf(stdout, "%.9g %.9g %.9g %.9g\n", (double)o.i_d, (double)o.i_q, (double)o.torque, (double)o.torque_envelope);
+	}
+}
+
 int main(int argc, char **argv){
+	if((argc > 1) && (strcmp(argv[1], "table") == 0)){
+		sim.hash = 2166136261u;
+		sim.console_hash = 2166136261u;
+		scenario_table();
+		return 0;
+	}
+	if((argc > 1) && (strcmp(argv[1], "lookup") == 0)){lookup_filter(); return 0;}
 	if((argc > 1) && (strcmp(argv[1], "rate") == 0)){
 		sim.hash = 2166136261u;
 		sim.console_hash = 2166136261u;
@@ -1092,6 +1272,7 @@ int main(int argc, char **argv){
 	scenario_can();
 	scenario_faults();
 	scenario_gains();
+	scenario_throttle();
 	scenario_console();
 	put("end %ld %08x\n", sim.cycle, (unsigned)sim.hash);
 	return 0;

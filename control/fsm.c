@@ -12,6 +12,7 @@
 #include "user_config.h"
 #include "board.h"
 #include "tuning.h"
+#include "dq_table.h"
 #include "structs.h"
 #include "foc.h"
 #include "math_ops.h"
@@ -70,7 +71,7 @@
 			 /* Otherwise, commutate */
 
 			 torque_control(&controller);
-			 field_weaken(&controller);
+			 current_reference(&controller);
 			 commutate(&controller, &comm_encoder);
 
 			 /* Stop counting once past the threshold so the counter can't
@@ -285,6 +286,10 @@
 	    //printf(" %-4s %-31s %-5s %-6s %.1f\n\r", "h", "Temp Cutoff (C) (0 = none)", "0", "150", TEMP_MAX);
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "c", "Continuous Current (A)", "0.0", "40.0", I_MAX_CONT);
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "a", "Calibration Current (A)", "0.0", "20.0", I_CAL);
+	    if(dq_table_present()){
+	    	printf(" %-4s %-31s %-5s %-6s %d\n\r", "u", "Use d/q Current Table", "0", "1", DQ_TABLE_EN);
+	    	if(dq_table_i_max() > I_MAX){printf("      (table is for %.1f A, above the current limit: not used)\n\r", dq_table_i_max());}
+	    }
 	    printf("\r\n CAN:\r\n");
 	    printf(" %-4s %-31s %-5s %-6s %-5i\n\r", "i", "CAN ID", "0", "127", CAN_ID);
 	    printf(" %-4s %-31s %-5s %-6s %-5i\n\r", "m", "CAN TX ID", "0", "127", CAN_MASTER);
@@ -356,6 +361,10 @@
 		 case 'o':
 			 L_Q = 1e-6f*fmaxf(fminf(atof(fsmstate->cmd_buff), 100000.0f), 0.0f);
 			 printf("L_Q set to %f uH\r\n", L_Q*1e6f);
+			 break;
+		 case 'u':
+			 DQ_TABLE_EN = (atoi(fsmstate->cmd_buff) == 1) ? 1 : 0;
+			 printf("DQ_TABLE_EN set to %d%s\r\n", DQ_TABLE_EN, dq_table_present() ? "" : " (no table in this build)");
 			 break;
 		 case 'x':
 			 KP_MAX = fmaxf(atof(fsmstate->cmd_buff), 0.0f);

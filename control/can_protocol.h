@@ -48,6 +48,10 @@
  * 0x4 SET_REPLY_FORMAT  M->S    [var_id_a][var_id_b]            sets telemetry reply content (RAM, not saved); telemetry reply
  * 0x5 READ_VARS         M->S    [var_id_a][var_id_b] or [var_id] one-shot read; telemetry reply; does NOT reset timeout
  * 0x6 CONTROL           M->S    [CAN_CTRL_x]                    enter motor mode / menu mode / zero
+ * 0x7 SET_THROTTLE      M->S    [throttle f32]                  -1..1 (clamped) of the torque available in that direction at
+ *                                                               this speed and bus voltage: CAN_VAR_T_AVAIL.  Sets the torque
+ *                                                               by itself until a SET_PV / SET_GAINS / SET_TFF or legacy
+ *                                                               command arrives; resets timeout; telemetry reply
  * 0xD BOOT_CMD          M->S    [BOOT_CMD_x, ...]               firmware update (docs/can_bootloader.md).  The application
  *                                                               answers GET_INFO and ENTER (menu mode only: restarts into
  *                                                               the bootloader); everything else is the bootloader's
@@ -65,6 +69,7 @@
 #define CAN_OP_SET_REPLY_FORMAT	0x4
 #define CAN_OP_READ_VARS		0x5
 #define CAN_OP_CONTROL			0x6
+#define CAN_OP_SET_THROTTLE		0x7
 #define CAN_OP_BOOT_CMD			BOOT_CAN_OP_CMD		// 0xD
 #define CAN_OP_BOOT_REPLY		BOOT_CAN_OP_REPLY	// 0xE
 #define CAN_OP_TELEMETRY		0xF
@@ -120,6 +125,12 @@
 #define CAN_VAR_CAN_TEC		24		// transmit error counter (0-255)
 #define CAN_VAR_CAN_REC		25		// receive error counter (0-255)
 #define CAN_VAR_CAN_LEC		26		// last error code (CAN_ESR LEC field, 0 = none)
+
+/* Torque command and limit, and the d/q table */
+#define CAN_VAR_T_CMD		27		// torque being commanded (N-m, output shaft)
+#define CAN_VAR_T_AVAIL		28		// the most torque available in the direction of the command (N-m, output shaft, signed)
+#define CAN_VAR_THROTTLE	29		// throttle command (-1..1); 0 when the throttle is not what sets the torque
+#define CAN_VAR_DQ_TABLE	30		// d/q table: 0 = none in this build, 1 = present but not in use, 2 = in use
 
 
 typedef struct{

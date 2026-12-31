@@ -118,6 +118,7 @@ void app_load_config(void){
 	if(!(R_PHASE > 0.0f) || isinf(R_PHASE)){R_PHASE = 0.0f;}
 	if(!(L_D > 0.0f) || isinf(L_D)){L_D = 0.0f;}
 	if(!(L_Q > 0.0f) || isinf(L_Q)){L_Q = 0.0f;}
+	if(DQ_TABLE_EN != 1){DQ_TABLE_EN = 0;}		// never written by older firmware: -1 on an erased chip
 	/* Not used by the control loop today, but must not be left as NaN */
 	if(isnan(R_TH)){R_TH = 0.0f;}
 	if(isnan(C_TH)){C_TH = 0.0f;}

@@ -48,6 +48,11 @@ typedef struct{
     uint8_t gate_drive_enabled;                             // Set alongside drv_enable_gd/drv_disable_gd.
                                                             // Overcurrent is only meaningful while driving
     float fault_vbus, fault_iabs;                           // Values captured when a fault first latched
+    float throttle;                                         // Throttle command, -1..1 of the available torque
+    uint8_t throttle_mode;                                  // 1: the throttle command sets the torque.  0: the position/velocity/torque law
+    uint8_t dq_table_on;                                    // 1: current references come from the d/q table
+    float t_cmd, t_avail;                                   // Torque commanded and the most available in its direction (N-m, output shaft)
+    float dq_env, dq_side;                                  // d/q table: envelope (N-m, motor) on the side (+1 motoring, -1 regen) last looked up
     } ControllerStruct;
 
 typedef struct{
@@ -74,6 +79,7 @@ void torque_control(ControllerStruct *controller);
 void check_faults(ControllerStruct *controller);
 void update_observer(ControllerStruct *controller, ObserverStruct *observer);
 void field_weaken(ControllerStruct *controller);
+void current_reference(ControllerStruct *controller);
 void zero_commands(ControllerStruct * controller);
 
 

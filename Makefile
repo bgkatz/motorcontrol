@@ -90,6 +90,12 @@ C_INCLUDES = \
 -IDrivers/CMSIS/Include
 
 ASFLAGS = $(MCU) $(OPT) -Wall -fdata-sections -ffunction-sections
+# make DQ_TABLE=<header> compiles a d/q current table in (control/dq_table.h).
+# It is used only once it is also switched on in the setup menu ('u1')
+ifdef DQ_TABLE
+C_DEFS += '-DDQ_TABLE_HEADER="$(abspath $(DQ_TABLE))"'
+endif
+
 CFLAGS  = $(MCU) $(C_DEFS) $(EXTRA_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
 
 # generate dependency information
@@ -169,12 +175,14 @@ SIM_SOURCES = $(wildcard control/*.c) sim/control_sim.c
 SIM_CFLAGS = -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -I. -Icontrol -Iboards/f446_3phase
 
 sim: $(BUILD_DIR)/sim/control_sim
-$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard control/*.h platform/*.h sim/*.h boards/f446_3phase/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
+$(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard control/*.h platform/*.h sim/*.h sim/tables/*.h boards/f446_3phase/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
 	mkdir -p $(BUILD_DIR)/sim
 	$(HOST_CC) $(SIM_CFLAGS) $(SIM_SOURCES) -lm -o $@
 # The same program at other loop rates, for the loop-rate check in tools/test_control.py
 	$(HOST_CC) $(SIM_CFLAGS) -DDT=.00005f $(SIM_SOURCES) -lm -o $@_20k
 	$(HOST_CC) $(SIM_CFLAGS) -DDT=.0001f $(SIM_SOURCES) -lm -o $@_10k
+# and with the simulation motor's d/q table compiled in
+	$(HOST_CC) $(SIM_CFLAGS) '-DDQ_TABLE_HEADER="sim/tables/dq_psi_sim.h"' $(SIM_SOURCES) -lm -o $@_table
 
 test: sim
 	$(MAKE) -C bootloader sim

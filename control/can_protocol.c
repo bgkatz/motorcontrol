@@ -6,6 +6,7 @@
  */
 #include <string.h>
 #include "can_protocol.h"
+#include "dq_table.h"
 #include "board.h"
 #include "user_config.h"
 #include "math_ops.h"
@@ -171,6 +172,11 @@ float can_read_variable(uint8_t var_id){
             return (float)((var_id == CAN_VAR_CAN_TEC) ? tec : ((var_id == CAN_VAR_CAN_REC) ? rec : lec));
         }
 
+        case CAN_VAR_T_CMD:			return controller.t_cmd;
+        case CAN_VAR_T_AVAIL:		return controller.t_avail;
+        case CAN_VAR_THROTTLE:		return controller.throttle_mode ? controller.throttle : 0.0f;
+        case CAN_VAR_DQ_TABLE:		return (float)(dq_table_present() + controller.dq_table_on);
+
         default:					return NAN;		// unknown ID reads back NaN
         }
     }
@@ -268,6 +274,7 @@ void can_tx_rx(void){
 				}
 				else{
 					unpack_cmd(&can_rx, controller.commands);	// Unpack commands
+					controller.throttle_mode = 0;
 					controller.timeout = 0;						// Reset timeout counter
 				}
 			}
@@ -287,6 +294,7 @@ void can_tx_rx(void){
 			if((dlc == 8) && can_unpack_two_floats(&can_rx, &f_a, &f_b)){
 				controller.p_des = fast_fmaxf(fast_fminf(f_a, P_MAX), P_MIN);
 				controller.v_des = fast_fmaxf(fast_fminf(f_b, V_MAX), V_MIN);
+				controller.throttle_mode = 0;
 				controller.timeout = 0;
 				send_telemetry_reply = 1;
 			}
@@ -296,6 +304,7 @@ void can_tx_rx(void){
 			if((dlc == 8) && can_unpack_two_floats(&can_rx, &f_a, &f_b)){
 				controller.kp = fast_fmaxf(fast_fminf(f_a, KP_MAX), KP_MIN);
 				controller.kd = fast_fmaxf(fast_fminf(f_b, KD_MAX), KD_MIN);
+				controller.throttle_mode = 0;
 				controller.timeout = 0;
 				send_telemetry_reply = 1;
 			}
@@ -306,6 +315,21 @@ void can_tx_rx(void){
 				memcpy(&f_a, &can_rx.data[0], sizeof(float));
 				if(!isnan(f_a)){
 					controller.t_ff = fast_fmaxf(fast_fminf(f_a, I_MAX*KT*GR), -I_MAX*KT*GR);
+					controller.throttle_mode = 0;
+					controller.timeout = 0;
+					send_telemetry_reply = 1;
+				}
+			}
+			break;
+
+		case CAN_OP_SET_THROTTLE:
+			/* A fraction of the available torque.  From here on it alone
+			 * sets the torque, until one of the commands above arrives */
+			if(dlc == 4){
+				memcpy(&f_a, &can_rx.data[0], sizeof(float));
+				if(!isnan(f_a)){
+					controller.throttle = fast_fmaxf(fast_fminf(f_a, 1.0f), -1.0f);
+					controller.throttle_mode = 1;
 					controller.timeout = 0;
 					send_telemetry_reply = 1;
 				}
