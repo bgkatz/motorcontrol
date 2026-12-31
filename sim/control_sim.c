@@ -60,8 +60,11 @@ const boot_image_header_t image_header = {
 static const uint32_t sim_uid[3] = {0x11112222u, 0x33334444u, 0x55556666u};
 
 #define CONFIG_WORDS	324
-#define PWM_ARR		2249u			// the F446 timer reload: 180 MHz / (2 * 2250) = 40 kHz, centre-aligned
-#define ISR_PER_MS	40
+/* The F446 timer reload for the loop period: 180 MHz / (2 * 2250) = 40 kHz,
+ * centre-aligned.  DT can be overridden on the compiler command line to run
+ * the firmware at another loop rate (see scenario_rate) */
+#define PWM_ARR		((uint32_t)(90000000.0*(double)DT + 0.5) - 1u)
+#define ISR_PER_MS	((long)(0.001/(double)DT + 0.5))
 
 static struct{
 	/* motor model */
@@ -75,6 +78,7 @@ static struct{
 	uint32_t ccr[3];				// PWM compare values, as the F446's timer would hold them
 	AdcSample adc;
 	int led, enable_pin;
+	int muted;						// scenario_rate: suppress the records
 	int booting;					// inside app_start(): no console capture, delays do nothing
 	uint32_t config[2][CONFIG_WORDS];	// the two config slots
 	uint32_t noise;					// LCG state for one count of ADC dither
@@ -130,6 +134,7 @@ static void det_sincos(double x, double *s, double *c){
 
 /* ---- output ---- */
 static void put(const char *fmt, ...){		// the real printf; "printf" is redirected to sim_printf
+	if(sim.muted){return;}
 	va_list ap;
 	va_start(ap, fmt);
 	vfprintf(stdout, fmt, ap);
@@ -575,10 +580,10 @@ static void calibrate(void){
 	update_fsm(&state, CAL_CMD);
 	run(2);
 	record("cal_start");
-	long limit = 40L*40000L;
+	long limit = 40L*1000L*ISR_PER_MS;
 	while((state.state != MENU_MODE) && (limit > 0)){
-		run(20000);
-		limit -= 20000;
+		run(500*ISR_PER_MS);
+		limit -= 500*ISR_PER_MS;
 		record("cal_run");
 	}
 	run(ISR_PER_MS);
@@ -888,6 +893,38 @@ static void type(const char *text){
 	}
 }
 
+static void scenario_gains(void){
+	put("# current loop gains from the motor's resistance and inductance in the config\n");
+	config_defaults();
+	world_reset(1);
+	boot();
+	run(10*ISR_PER_MS);
+	sim.muted = 1;
+	calibrate();
+	sim.muted = 0;
+	KT = (float)(1.5*M_PP*M_FLUX);
+	R_PHASE = (float)M_R;
+	L_D = (float)M_L;
+	L_Q = (float)M_L;
+	boot();
+	run(10*ISR_PER_MS);
+	sim.tx_quiet = 1;
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MOTOR_MODE);
+	run(4);
+	can_two_floats(CAN_OP_SET_GAINS, 0.0f, 0.02f);
+	for(int i = 0; i < 20; i++){			// torque steps, damped by the velocity gain
+		can_float(CAN_OP_SET_TFF, (i < 10) ? 0.3f : -0.15f);
+		can_two_floats(CAN_OP_SET_PV, 0.0f, 0.0f);
+		if((i == 0) || (i == 10)){run_recorded("gain_step", 40, 2); run_recorded("gain", 458, 458);}
+		else{run_recorded("gain", 498, 498);}
+	}
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MENU_MODE);
+	run(4);
+	sim.tx_quiet = 0;
+	L_D = 0.0f;								// one missing: back to the default gains
+	boot();
+}
+
 static void scenario_console(void){
 	put("# serial console: menu, setup commands, encoder display, zero\n");
 	config_defaults();
@@ -912,6 +949,9 @@ static void scenario_console(void){
 	type("d3\r");
 	type("p9\r");
 	type("v30\r");
+	type("r0.25\r");
+	type("n150\r");
+	type("o-3\r");					// clamped to 0
 	type("q1\r");						// not a command
 	type("b99999999999\r");			// more characters than the buffer holds
 	type("g0\r");						// zero gear ratio is refused
@@ -930,7 +970,118 @@ static void scenario_console(void){
 	console_record();
 }
 
-int main(void){
+/* ------------------------------------------------------------------------
+ * Loop-rate check: `control_sim rate`
+ *
+ * One scenario written in milliseconds, with results printed as plain
+ * numbers.  tools/test_control.py builds this program at several loop
+ * periods (-DDT=...) and requires the results to agree within tolerances:
+ * what the firmware does in time must not depend on its loop rate.
+ * ---------------------------------------------------------------------- */
+static void run_ms(long ms){run(ms*ISR_PER_MS);}
+static void metric(const char *name, double v){put("rate %s %.6g\n", name, v);}
+
+static void hold_pv(float p, float v, long ms){		// a master re-sending its command every 10 ms
+	for(long t = 0; t < ms; t += 10){
+		can_two_floats(CAN_OP_SET_PV, p, v);
+		run(10*ISR_PER_MS - 1);
+	}
+}
+
+static void scenario_rate(void){
+	sim.muted = 1;
+	config_defaults();
+	world_reset(1);
+	boot();
+	run_ms(10);
+
+	/* calibration */
+	update_fsm(&state, CAL_CMD);
+	run_ms(1);
+	long cal_ms = 0;
+	while((state.state != MENU_MODE) && (cal_ms < 40000)){run_ms(100); cal_ms += 100;}
+	sim.muted = 0;
+	metric("loop_hz", 1.0/(double)DT);
+	metric("cal_seconds", (double)cal_ms/1000.0);
+	metric("cal_ppairs", (double)PPAIRS);
+	metric("cal_phase_order", (double)PHASE_ORDER);
+	metric("cal_e_zero", (double)E_ZERO);
+	sim.muted = 1;
+
+	KT = (float)(1.5*M_PP*M_FLUX);
+	boot();
+	run_ms(10);
+	sim.tx_quiet = 1;
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MOTOR_MODE);
+	run_ms(1);
+
+	/* position step */
+	float p0 = comm_encoder.angle_multiturn;
+	can_two_floats(CAN_OP_SET_GAINS, 2.0f, 0.02f);
+	double t_marks[5] = {20, 50, 100, 250, 1000};
+	long t = 0;
+	sim.muted = 0;
+	for(int i = 0; i < 5; i++){
+		sim.muted = 1;
+		hold_pv(p0 + 1.0f, 0.0f, (long)t_marks[i] - t);
+		t = (long)t_marks[i];
+		sim.muted = 0;
+		char name[32];
+		snprintf(name, sizeof(name), "pos_error_%ldms", t);
+		metric(name, (double)comm_encoder.angle_multiturn - (double)(p0 + 1.0f));
+	}
+
+	/* velocity control */
+	sim.muted = 1;
+	can_two_floats(CAN_OP_SET_GAINS, 0.0f, 0.01f);
+	hold_pv(0.0f, 40.0f, 100);
+	sim.muted = 0;
+	metric("vel_100ms", sim.w_m);
+	sim.muted = 1;
+	hold_pv(0.0f, 40.0f, 900);
+	sim.muted = 0;
+	metric("vel_1000ms", sim.w_m);
+	metric("vel_estimate", (double)comm_encoder.velocity);
+	metric("vel_i_q", (double)controller.i_q_filt);
+
+	/* feed-forward torque with damping */
+	sim.muted = 1;
+	for(long ms = 0; ms < 500; ms += 10){
+		can_float(CAN_OP_SET_TFF, 0.3f);
+		can_two_floats(CAN_OP_SET_PV, 0.0f, 0.0f);
+		run(10*ISR_PER_MS - 2);
+	}
+	sim.muted = 0;
+	metric("tff_i_q", sim.i_q);
+	metric("tff_vel", sim.w_m);
+
+	/* command timeout: time from the last command to zeroed commands */
+	sim.muted = 1;
+	can_float(CAN_OP_SET_TFF, 0.3f);
+	long cycles = 0;
+	while((controller.t_ff != 0.0f) && (cycles < 1000*ISR_PER_MS)){run(1); cycles++;}
+	sim.muted = 0;
+	metric("timeout_ms", (double)cycles*(double)DT*1000.0);
+
+	/* bus voltage filter: time to 63 % of a step, gate drive off */
+	sim.muted = 1;
+	can_byte(CAN_OP_CONTROL, CAN_CTRL_MENU_MODE);
+	run_ms(50);
+	double v0 = (double)controller.v_bus_filt;
+	sim.v_bus = 30.0;
+	cycles = 0;
+	while(((double)controller.v_bus_filt < v0 + 0.632*(30.0 - v0)) && (cycles < 1000*ISR_PER_MS)){run(1); cycles++;}
+	sim.muted = 0;
+	metric("vbus_filter_us", (double)cycles*(double)DT*1e6);
+}
+
+int main(int argc, char **argv){
+	if((argc > 1) && (strcmp(argv[1], "rate") == 0)){
+		sim.hash = 2166136261u;
+		sim.console_hash = 2166136261u;
+		scenario_rate();
+		return 0;
+	}
 	sim.hash = 2166136261u;
 	sim.console_hash = 2166136261u;
 	scenario_math();
@@ -940,6 +1091,7 @@ int main(void){
 	scenario_field_weakening();
 	scenario_can();
 	scenario_faults();
+	scenario_gains();
 	scenario_console();
 	put("end %ld %08x\n", sim.cycle, (unsigned)sim.hash);
 	return 0;

@@ -108,7 +108,7 @@
 #define CAN_VAR_I_MAX		18		// current limit (A)
 #define CAN_VAR_KT			19		// torque constant (N-m/A)
 #define CAN_VAR_GR			20		// gear ratio
-#define CAN_VAR_CAN_TIMEOUT	21		// command timeout (commutation cycles, 0 = disabled)
+#define CAN_VAR_CAN_TIMEOUT	21		// command timeout (units of 25 us, 0 = disabled)
 #define CAN_VAR_VERSION		22		// firmware version (VERSION_NUM)
 #define CAN_VAR_MODE		23		// current FSM state (the *_MODE values in fsm.h)
 

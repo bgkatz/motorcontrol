@@ -111,8 +111,14 @@ void app_load_config(void){
 	if(isnan(P_MIN)){P_MIN = -12.5f;}
 	if(isnan(V_MAX)){V_MAX = 65.0f;}
 	if(isnan(V_MIN)){V_MIN = -65.0f;}
+	/* Motor resistance and inductance: zero means "not set", and the current
+	 * loop then keeps its default gains (init_controller_params).  No
+	 * firmware before these were used ever wrote them, so an old config has
+	 * NaN (erased flash) or zero here */
+	if(!(R_PHASE > 0.0f) || isinf(R_PHASE)){R_PHASE = 0.0f;}
+	if(!(L_D > 0.0f) || isinf(L_D)){L_D = 0.0f;}
+	if(!(L_Q > 0.0f) || isinf(L_Q)){L_Q = 0.0f;}
 	/* Not used by the control loop today, but must not be left as NaN */
-	if(isnan(R_PHASE)){R_PHASE = 0.0f;}
 	if(isnan(R_TH)){R_TH = 0.0f;}
 	if(isnan(C_TH)){C_TH = 0.0f;}
 	if(isnan(THETA_MIN)){THETA_MIN = 0.0f;}
