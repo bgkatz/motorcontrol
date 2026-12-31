@@ -113,8 +113,22 @@ def sanity(lines):
         if v_max <= 0.0:
             ok &= check(du == dv == dw, "svm drives with no bus voltage")
         elif all(DTC_MIN < x < DTC_MAX for x in (du, dv, dw)):
-            worst = max(worst, abs((du - dv) - (u - v) * 0.5 / v_max), abs((dv - dw) - (v - w) * 0.5 / v_max))
+            k = (DTC_MAX - DTC_MIN) / (math.sqrt(3.0) * v_max)      # = 1 / v_bus: duty difference x bus voltage = line-to-line volts
+            worst = max(worst, abs((du - dv) - (u - v) * k), abs((dv - dw) - (v - w) * k))
     ok &= check(worst < 1e-5, "svm line-to-line error %.2e" % worst)
+
+    # the voltage the firmware says it applies is the voltage the motor model needs
+    # (0.10 ohm, 60 uH, 0.004 Wb, 7 pole pairs), at speed in the velocity scenario
+    worst, n = 0.0, 0
+    for r in records(lines, "vel"):
+        th, w, i_d, i_q = [f32(x) for x in r[4:8]]
+        v_d, v_q = f32(r[15]), f32(r[16])
+        w_e = 7.0 * w
+        need = math.hypot(0.10 * i_d - w_e * 60e-6 * i_q, 0.10 * i_q + w_e * (0.004 + 60e-6 * i_d))
+        if need > 0.8:
+            worst = max(worst, abs(math.hypot(v_d, v_q) / need - 1.0))
+            n += 1
+    ok &= check(n >= 10 and worst < 0.06, "commanded voltage vs the motor's (%d records): worst %.1f %% apart" % (n, 100.0 * worst))
 
     # vector limit
     for r in records(lines, "limit"):
