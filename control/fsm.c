@@ -71,8 +71,11 @@
 			 /* Otherwise, commutate */
 
 			 torque_control(&controller);
-			 current_reference(&controller);
+			 isr_stamp(6);
+			 current_reference(&controller, &comm_encoder);
+			 isr_stamp(7);
 			 commutate(&controller, &comm_encoder);
+			 isr_stamp(8);
 
 			 /* Stop counting once past the threshold so the counter can't
 			  * overflow during long sessions with the CAN watchdog disabled */

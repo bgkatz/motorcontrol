@@ -97,6 +97,8 @@ C_DEFS += '-DDQ_TABLE_HEADER="$(abspath $(DQ_TABLE))"'
 endif
 
 CFLAGS  = $(MCU) $(C_DEFS) $(EXTRA_DEFS) $(C_INCLUDES) $(OPT) -Wall -fdata-sections -ffunction-sections -std=gnu11
+# sqrtf as the FPU instruction, not the library call that also sets errno
+CFLAGS += -fno-math-errno
 
 # generate dependency information
 CFLAGS += -MMD -MP -MF"$(@:%.o=%.d)"

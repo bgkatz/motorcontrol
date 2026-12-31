@@ -171,6 +171,7 @@ void reset_foc(ControllerStruct *controller){
     controller->v_q = 0;
     controller->v_d = 0;
     controller->fw_int = 0;
+    controller->dq_w_valid = 0;
     controller->otw_flag = 0;
 
     }
@@ -286,7 +287,7 @@ void commutate(ControllerStruct *controller, EncoderStruct *encoder)
     }
 
 
-void current_reference(ControllerStruct *controller){
+void current_reference(ControllerStruct *controller, EncoderStruct *encoder){
 	/* Turns the torque demand into the d/q current references.  On entry
 	 * torque_control has set i_q_des from the torque law (clamped, and zeroed
 	 * above V_BUS_MAX) and i_d_des = 0.
@@ -313,7 +314,15 @@ void current_reference(ControllerStruct *controller){
 	 * other way is the mirror image: flip the command going in and i_q
 	 * coming out */
 	DqTableOut out;
-	float w = controller->dtheta_mech*GR;						// motor speed, mechanical rad/s
+	/* Motor speed, mechanical rad/s, filtered: the table turns speed into a
+	 * flux limit, so noise on the speed reading (a few percent at speed)
+	 * comes straight out as noise on the i_d reference at the voltage limit */
+	if(!controller->dq_w_valid){
+		controller->dq_w = encoder->velocity;
+		controller->dq_w_valid = 1;
+	}
+	controller->dq_w += DQ_SPEED_FILT_ALPHA*(encoder->velocity - controller->dq_w);
+	float w = controller->dq_w;
 	float dir = w < 0.0f ? -1.0f : 1.0f;
 	float speed = w*dir;
 	float r = R_PHASE > 0.0f ? R_PHASE : dq_table_r_phase();
@@ -326,19 +335,24 @@ void current_reference(ControllerStruct *controller){
 	}
 	else{
 		/* A torque demand becomes a fraction of the envelope.  The envelope
-		 * is what the last lookup on that side returned: it moves only with
-		 * speed and bus voltage, so it is one cycle old at most, and the
-		 * lookup clamps the fraction, so the limit holds regardless */
+		 * is what the last cycle's lookup returned for that side: it moves
+		 * only with speed and bus voltage, and the lookup clamps the
+		 * fraction, so the limit holds regardless.  With no envelope for
+		 * the side yet (the demand changed between motoring and
+		 * regeneration, or nothing is available) this cycle asks for no
+		 * torque on that side, which returns its envelope for the next:
+		 * one lookup per cycle, always */
 		float torque = controller->i_q_des*KT*dir;				// motor side, positive = motoring
 		float side = torque < 0.0f ? -1.0f : 1.0f;
 		if((side != controller->dq_side) || !(controller->dq_env > 0.0f)){
-			dq_table_lookup(v_phase_max, speed, side, r, &out);
-			controller->dq_env = fabsf(out.torque_envelope);
+			pct = side*DQ_PCT_ZERO;
 		}
-		pct = controller->dq_env > 0.0f ? torque/controller->dq_env : 0.0f;
-		pct = fast_fmaxf(fast_fminf(pct, 1.0f), -1.0f);
+		else{
+			pct = torque/controller->dq_env;
+			pct = fast_fmaxf(fast_fminf(pct, 1.0f), -1.0f);
+		}
 	}
-	if(over_voltage){pct = 0.0f;}								// no torque, but keep the field weakening the speed needs
+	if(over_voltage){pct = (pct < 0.0f ? -DQ_PCT_ZERO : DQ_PCT_ZERO);}								// no torque, but keep the field weakening the speed needs
 	dq_table_lookup(v_phase_max, speed, pct, r, &out);
 	controller->dq_env = fabsf(out.torque_envelope);
 	controller->dq_side = pct < 0.0f ? -1.0f : 1.0f;

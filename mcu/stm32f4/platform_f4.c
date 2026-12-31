@@ -95,6 +95,18 @@ void pwm_start(void){
 	HAL_ADCEx_InjectedStart(&hadc3);
 	HAL_ADCEx_InjectedStart(&hadc1);	// master last: arms the TIM1 TRGO trigger
 
+	/* A control period of N PWM periods (a build with a longer DT): the
+	 * repetition counter makes the timer's update event - the control
+	 * interrupt and the ADC trigger - come every Nth PWM period.  The PWM
+	 * frequency does not change.  Loaded by a forced update, before the
+	 * counter and the interrupt are on */
+	int pwm_per_loop = (int)(DT/PWM_PERIOD + 0.5f);
+	if(pwm_per_loop != 1){
+		TIM_PWM_INSTANCE->RCR = 2*pwm_per_loop - 1;	// center-aligned: two counter turns per PWM period
+		TIM_PWM_INSTANCE->EGR = TIM_EGR_UG;
+		TIM_PWM_INSTANCE->SR = 0;
+	}
+
 	HAL_TIM_PWM_Start(&TIM_PWM, TIM_CH_U);
 	HAL_TIM_PWM_Start(&TIM_PWM, TIM_CH_V);
 	HAL_TIM_PWM_Start(&TIM_PWM, TIM_CH_W);

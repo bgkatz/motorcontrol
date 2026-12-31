@@ -10,6 +10,7 @@
 #include "math_ops.h"
 #include "board.h"
 #include "platform/encoder.h"
+#include "platform/system.h"
 #include "user_config.h"
 
 void ps_warmup(EncoderStruct * encoder, int n){
@@ -26,8 +27,10 @@ void ps_sample(EncoderStruct * encoder, float dt){
 	 * multi-turn angle gets large */
 	encoder->old_angle = encoder->angle_singleturn;
 	for(int i = N_POS_SAMPLES-1; i>0; i--){encoder->count_buff[i] = encoder->count_buff[i-1];}
+	isr_stamp(2);
 
 	encoder->raw = encoder_read();
+	isr_stamp(3);
 
 	/* Linearization */
 	int off_1 = encoder->offset_lut[(encoder->raw)>>9];				// lookup table lower entry
