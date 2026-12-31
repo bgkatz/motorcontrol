@@ -31,6 +31,14 @@
 #define DQ_TABLE_V_MARGIN	0.95f
 #endif
 
+/* d/q table: filter on the speed that sets the table's flux limit (4 ms),
+ * and the fraction that stands for "no torque" on one side of zero (the
+ * lookup takes the side, motoring or regeneration, from the sign) */
+#ifndef DQ_SPEED_FILT_ALPHA
+#define DQ_SPEED_FILT_ALPHA	PER_CYCLE(.00625f)
+#endif
+#define DQ_PCT_ZERO			1e-6f
+
 /* The CAN command timeout (CAN_TIMEOUT, stored in the config and readable
  * over CAN) is in units of 25 us - control cycles of the first board */
 #define CAN_TIMEOUT_TICK	.000025f

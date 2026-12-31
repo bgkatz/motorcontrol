@@ -323,7 +323,7 @@ def table_check():
         speed, mirror = abs(w), (-1.0 if w < 0 else 1.0)
         ok &= check(t[14] == "0", where + ": no fault")
         if tag == "soft_ov":
-            ok &= check(t_cmd == 0.0 and abs(i_q) < 0.3 and i_d < -5.0, where + ": above V_BUS_MAX no torque, field weakening kept")
+            ok &= check(abs(t_cmd) < 1e-5 and abs(i_q) < 0.3 and i_d < -5.0, where + ": above V_BUS_MAX no torque, field weakening kept")
             continue
         # what the firmware says it is doing
         if throttle:

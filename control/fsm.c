@@ -71,7 +71,7 @@
 			 /* Otherwise, commutate */
 
 			 torque_control(&controller);
-			 current_reference(&controller);
+			 current_reference(&controller, &comm_encoder);
 			 commutate(&controller, &comm_encoder);
 
 			 /* Stop counting once past the threshold so the counter can't
