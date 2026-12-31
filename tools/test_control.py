@@ -166,7 +166,58 @@ def sanity(lines):
     # faults: overvoltage, then overcurrent, then both
     ok &= check([r[0] for r in records(lines, "fault_capture")] == ["1", "2", "3"], "fault bits")
     ok &= check([r[0] for r in records(lines, "boot_pending")] == ["0", "1"], "bootloader entry outside the menu")
+
+    # gains from the motor's resistance and inductance: the sim's motor is
+    # 0.10 ohm, 60 uH, and I_BW is 1000 Hz
+    i = lines.index("# current loop gains from the motor's resistance and inductance in the config")
+    boots = [l.split() for l in lines[i:] if l.startswith("boot ")][:3]
+    k = [f32(b[7]) for b in boots]
+    ki = [f32(b[8]) for b in boots]
+    ok &= check(abs(k[1] - 2*math.pi*1000.0*60e-6) < 1e-6 and abs(ki[1] - 0.10/60e-6*25e-6) < 1e-7,
+                "gains from R and L: k %.5f V/A, ki %.5f per cycle" % (k[1], ki[1]))
+    ok &= check(abs(k[0] - 0.12) < 1e-6 and abs(ki[0] - 0.045) < 1e-7 and k[2] == k[0] and ki[2] == ki[0],
+                "default gains when R or L is not set")
     ok &= check(not any(l.startswith("ERROR_HANDLER") for l in lines), "Error_Handler was called")
+    return ok
+
+
+# Loop-rate check.  `control_sim rate` runs one scenario written in
+# milliseconds and prints plain numbers; the Makefile also builds the program
+# with the loop period set to 50 and 100 us.  What the firmware does in time
+# must not depend on its loop rate: each result has to agree with the 40 kHz
+# one within (absolute, relative) tolerance.  The tolerances are a few times
+# the differences seen when this was written, which come from the coarser
+# sampling itself (a 10 kHz loop cannot time anything to better than 100 us).
+RATE_TOLERANCE = {
+    "cal_seconds": (0.0, 0.0), "cal_ppairs": (0.0, 0.0), "cal_phase_order": (0.0, 0.0),
+    "cal_e_zero": (16, 0.0),                # encoder counts of 65536
+    "pos_error_20ms": (0.01, 0.0), "pos_error_50ms": (0.003, 0.0), "pos_error_100ms": (0.002, 0.0),
+    "pos_error_250ms": (0.002, 0.0), "pos_error_1000ms": (0.002, 0.0),      # rad
+    "vel_100ms": (0.0, 0.02), "vel_1000ms": (0.0, 0.02), "vel_estimate": (0.0, 0.02),
+    "vel_i_q": (0.0, 0.15),                 # one filtered sample of a noisy current
+    "tff_i_q": (0.0, 0.05), "tff_vel": (0.0, 0.02),
+    "timeout_ms": (0.5, 0.0), "vbus_filter_us": (110.0, 0.0),
+}
+
+
+def rate_results(suffix):
+    out = subprocess.run([SIM + suffix, "rate"], stdout=subprocess.PIPE, check=True).stdout.decode()
+    return {l.split()[1]: float(l.split()[2]) for l in out.splitlines() if l.startswith("rate ")}
+
+
+def rate_check():
+    base = rate_results("")
+    ok = check(abs(base["loop_hz"] - 40000.0) < 1.0 and set(RATE_TOLERANCE) == set(base) - {"loop_hz"},
+               "loop-rate scenario reports the results the check expects")
+    ok &= check(abs(base["timeout_ms"] - 25.0) < 0.1 and abs(base["vel_1000ms"] - 36.3) < 1.0,
+                "loop-rate scenario at 40 kHz: timeout %.2f ms, speed %.1f rad/s" % (base["timeout_ms"], base["vel_1000ms"]))
+    for suffix, hz in (("_20k", 20000.0), ("_10k", 10000.0)):
+        r = rate_results(suffix)
+        ok &= check(abs(r["loop_hz"] - hz) < 1.0, "%s build runs at %.0f Hz" % (suffix, hz))
+        for name, (tol_abs, tol_rel) in RATE_TOLERANCE.items():
+            limit = tol_abs + tol_rel*abs(base[name])
+            ok &= check(abs(r[name] - base[name]) <= limit,
+                        "%s at %.0f kHz: %.6g vs %.6g at 40 kHz (allowed %.3g)" % (name, hz/1000.0, r[name], base[name], limit))
     return ok
 
 
@@ -189,7 +240,10 @@ def main():
     sane = sanity(lines)
     if sane:
         print("  independent checks passed")
-    return 0 if (same and sane) else 1
+    rate = rate_check()
+    if rate:
+        print("  loop-rate check passed (20 and 10 kHz agree with 40 kHz)")
+    return 0 if (same and sane and rate) else 1
 
 
 if __name__ == "__main__":

@@ -11,13 +11,21 @@
 
 #include <stdint.h>
 
-#define N_POS_SAMPLES 20		// Number of position samples to store.  should put this somewhere else...
+#include "board.h"
+
+/* Velocity is the position difference across a fixed time window, so its
+ * resolution and lag do not depend on the loop rate: 19 cycles at 40 kHz.
+ * The window is a whole number of cycles, at least one */
+#define VEL_WINDOW		.000475f
+#define N_POS_MAX		64				// room for the window at loop rates up to 130 kHz
+#define VEL_CYCLES		((int)(VEL_WINDOW/DT + 0.5f))
+#define N_POS_SAMPLES	((VEL_CYCLES < 1 ? 1 : (VEL_CYCLES > N_POS_MAX-1 ? N_POS_MAX-1 : VEL_CYCLES)) + 1)	// position samples the window spans
 #define N_LUT 128
 
 typedef struct{
 	float angle_singleturn, old_angle, angle_multiturn, elec_angle, velocity, elec_velocity, ppairs;
 	int raw, count, turns;
-	int count_buff[N_POS_SAMPLES];		// multi-turn position history in integer counts, for the velocity calculation
+	int count_buff[N_POS_MAX];		// multi-turn position history in integer counts, for the velocity calculation
 	int m_zero, e_zero;
 	int offset_lut[N_LUT];
 	uint8_t first_sample;

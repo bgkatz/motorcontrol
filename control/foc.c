@@ -9,6 +9,7 @@
 #include "position_sensor.h"
 #include "math_ops.h"
 #include "board.h"
+#include "tuning.h"
 #include "user_config.h"
 #include "platform/pwm.h"
 #include "platform/adc.h"
@@ -116,11 +117,25 @@ void zero_current(ControllerStruct *controller){
 
 void init_controller_params(ControllerStruct *controller){
 
-	controller->ki_d = KI_D;
-    controller->ki_q = KI_Q;
-    controller->k_d = K_SCALE*I_BW;
-    controller->k_q = K_SCALE*I_BW;
-    controller->ki_fw = .1f*controller->ki_d;
+	/* Current loop gains.  With the motor's phase resistance and inductances
+	 * in the config, the proportional gain is the one that gives a bandwidth
+	 * of I_BW (k = 2*pi*I_BW*L, volts per amp) and the integrator cancels the
+	 * motor's electrical pole (ki = R/L per second).  Without them, the
+	 * defaults in tuning.h, which is every board configured before these
+	 * settings existed */
+	if((R_PHASE > 0.0f) && (L_D > 0.0f) && (L_Q > 0.0f)){
+		controller->k_d = TWO_PI_F*I_BW*L_D;
+		controller->k_q = TWO_PI_F*I_BW*L_Q;
+		controller->ki_d = fast_fminf((R_PHASE/L_D)*DT, 1.0f);
+		controller->ki_q = fast_fminf((R_PHASE/L_Q)*DT, 1.0f);
+	}
+	else{
+		controller->ki_d = KI_D;
+		controller->ki_q = KI_Q;
+		controller->k_d = K_SCALE*I_BW;
+		controller->k_q = K_SCALE*I_BW;
+	}
+    controller->ki_fw = .1f*KI_D;
     controller->flux_linkage = KT/(1.5f*PPAIRS);
     controller->i_scale = adc_current_scale(I_MAX);
     controller->fault = 0;
@@ -260,7 +275,7 @@ void commutate(ControllerStruct *controller, EncoderStruct *encoder)
 
 
 void torque_control(ControllerStruct *controller){
-	controller->t_ff_filt = 0.9f*controller->t_ff_filt + 0.1f*controller->t_ff;
+	controller->t_ff_filt = (1.0f-T_FF_FILT_ALPHA)*controller->t_ff_filt + T_FF_FILT_ALPHA*controller->t_ff;
     float torque_des = controller->kp*(controller->p_des - controller->theta_mech) + controller->t_ff_filt + controller->kd*(controller->v_des - controller->dtheta_mech);
     controller->i_q_des = fast_fmaxf(fast_fminf(torque_des/(KT*GR), controller->i_max), -controller->i_max);
     if(controller->v_bus > V_BUS_MAX){controller->i_q_des = 0;}

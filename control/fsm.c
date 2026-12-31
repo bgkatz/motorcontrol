@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include "user_config.h"
 #include "board.h"
+#include "tuning.h"
 #include "structs.h"
 #include "foc.h"
 #include "math_ops.h"
@@ -61,7 +62,9 @@
 
 		 case MOTOR_MODE:
 			 /* If CAN has timed out, reset all commands */
-			 if((CAN_TIMEOUT > 0 ) && (controller.timeout > CAN_TIMEOUT)){
+			 /* CAN_TIMEOUT is in 25 us units; the counter is in control cycles */
+			 int timeout_cycles = (int)((float)CAN_TIMEOUT*(CAN_TIMEOUT_TICK/DT));
+			 if((CAN_TIMEOUT > 0 ) && (controller.timeout > timeout_cycles)){
 				 zero_commands(&controller);
 			 }
 			 /* Otherwise, commutate */
@@ -72,7 +75,7 @@
 
 			 /* Stop counting once past the threshold so the counter can't
 			  * overflow during long sessions with the CAN watchdog disabled */
-			 if(controller.timeout <= CAN_TIMEOUT){controller.timeout++;}
+			 if(controller.timeout <= timeout_cycles){controller.timeout++;}
 			 break;
 
 		 case SETUP_MODE:
@@ -266,6 +269,10 @@
 	    printf("\r\n Motor:\r\n");
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "g", "Gear Ratio", "0", "-", GR);
 	    printf(" %-4s %-31s %-5s %-6s %.5f\n\r", "k", "Torque Constant (N-m/A)", "0", "-", KT);
+	    printf(" %-4s %-31s %-5s %-6s %.5f\n\r", "r", "Phase Resistance (ohm)", "0", "100", R_PHASE);
+	    printf(" %-4s %-31s %-5s %-6s %.2f\n\r", "n", "D-axis Inductance (uH)", "0", "100000", L_D*1e6f);
+	    printf(" %-4s %-31s %-5s %-6s %.2f\n\r", "o", "Q-axis Inductance (uH)", "0", "100000", L_Q*1e6f);
+	    printf("      (r, n and o all set: current loop gains from them.  Any 0: default gains)\n\r");
 	    printf("\r\n Control:\r\n");
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "b", "Current Bandwidth (Hz)", "100", "2000", I_BW);
 	    printf(" %-4s %-31s %-5s %-6s %.3f\n\r", "l", "Current Limit (A)", "0.0", "75.0", I_MAX);
@@ -280,7 +287,7 @@
 	    printf("\r\n CAN:\r\n");
 	    printf(" %-4s %-31s %-5s %-6s %-5i\n\r", "i", "CAN ID", "0", "127", CAN_ID);
 	    printf(" %-4s %-31s %-5s %-6s %-5i\n\r", "m", "CAN TX ID", "0", "127", CAN_MASTER);
-	    printf(" %-4s %-31s %-5s %-6s %d\n\r", "t", "CAN Timeout (cycles)(0 = none)", "0", "100000", CAN_TIMEOUT);
+	    printf(" %-4s %-31s %-5s %-6s %d\n\r", "t", "CAN Timeout (x25 us)(0 = none)", "0", "100000", CAN_TIMEOUT);
 	    printf(" \n\r To change a value, type 'prefix''value''ENTER'\n\r e.g. 'b1000''ENTER'\r\n ");
 	    printf("VALUES NOT ACTIVE UNTIL POWER CYCLE! \n\r\n\r");
  }
@@ -336,6 +343,18 @@
 		 case 'k':
 			 KT = fmaxf(atof(fsmstate->cmd_buff), 0.0001f);	// Limit prevents divide by zero.  Seems like a reasonable LB?
 			 printf("KT set to %f\r\n", KT);
+			 break;
+		 case 'r':
+			 R_PHASE = fmaxf(fminf(atof(fsmstate->cmd_buff), 100.0f), 0.0f);		// fmaxf/fminf also turn a NaN into the limit
+			 printf("R_PHASE set to %f\r\n", R_PHASE);
+			 break;
+		 case 'n':
+			 L_D = 1e-6f*fmaxf(fminf(atof(fsmstate->cmd_buff), 100000.0f), 0.0f);
+			 printf("L_D set to %f uH\r\n", L_D*1e6f);
+			 break;
+		 case 'o':
+			 L_Q = 1e-6f*fmaxf(fminf(atof(fsmstate->cmd_buff), 100000.0f), 0.0f);
+			 printf("L_Q set to %f uH\r\n", L_Q*1e6f);
 			 break;
 		 case 'x':
 			 KP_MAX = fmaxf(atof(fsmstate->cmd_buff), 0.0f);

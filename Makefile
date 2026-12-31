@@ -166,11 +166,15 @@ flash: all
 # multiply-adds, so every host computes the same bits
 HOST_CC ?= cc
 SIM_SOURCES = $(wildcard control/*.c) sim/control_sim.c
+SIM_CFLAGS = -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -I. -Icontrol -Iboards/f446_3phase
 
 sim: $(BUILD_DIR)/sim/control_sim
 $(BUILD_DIR)/sim/control_sim: $(SIM_SOURCES) $(wildcard control/*.h platform/*.h sim/*.h boards/f446_3phase/*.h bootloader/common/*.h bootloader/port/stm32f446/*.h) Makefile
 	mkdir -p $(BUILD_DIR)/sim
-	$(HOST_CC) -O1 -g -ffp-contract=off -Wall -include sim/sim_prelude.h -I. -Icontrol -Iboards/f446_3phase $(SIM_SOURCES) -lm -o $@
+	$(HOST_CC) $(SIM_CFLAGS) $(SIM_SOURCES) -lm -o $@
+# The same program at other loop rates, for the loop-rate check in tools/test_control.py
+	$(HOST_CC) $(SIM_CFLAGS) -DDT=.00005f $(SIM_SOURCES) -lm -o $@_20k
+	$(HOST_CC) $(SIM_CFLAGS) -DDT=.0001f $(SIM_SOURCES) -lm -o $@_10k
 
 test: sim
 	$(MAKE) -C bootloader sim

@@ -28,7 +28,7 @@ The STM32CubeIDE project (`.cproject`) lists the same application sources and in
 
 ## Real-time architecture (the most important thing to understand)
 
-Everything is organized around a hard 40 kHz (25 µs, `DT`) control interrupt and a slow main loop:
+Everything is organized around a hard control interrupt (40 kHz on the F446 board: `DT` = 25 µs, from `board.h`) and a slow main loop:
 
 - **`TIM1_UP_TIM10_IRQHandler`** (`stm32f4xx_it.c`, priority 0) calls `control_isr()` (`control/app.c`) every PWM cycle: kick IWDG → `analog_sample` → `ps_sample` → `run_fsm` → `can_tx_rx`. TIM1's update event also hardware-triggers the ADCs (triple injected simultaneous mode), so `analog_sample` just polls JEOC and reads fresh, PWM-synchronized samples.
 - **Main loop** (`main.c` calling `app_slow_loop` in `control/app.c`, which runs `run_fsm_slow` in `fsm.c`; ~1 ms cadence) does everything slow: all `printf`, all flash writes, DRV8323 fault polling. The ISR hands work over via the `volatile` `*_pending` flags on `FSMStruct`.
@@ -72,4 +72,6 @@ The spec-of-record is the comment table in `control/can_protocol.h`. Frames reac
 - Positions/velocities on the CAN bus and in `torque_control` are output-shaft quantities (divided by gear ratio `GR`); `controller` d/q quantities are motor-side.
 - All wire-format floats are float32 little-endian.
 - New float inputs from outside (CAN, serial) must be clamped and NaN-checked before touching the control loop.
+- **Nothing in `control/` may assume the loop rate.** `DT` comes from the board's `board.h` (the F446 board: 25 µs). Durations are written in seconds and multiplied or divided by `DT`; a per-cycle gain or filter coefficient tuned at 40 kHz goes in `control/tuning.h` as `PER_CYCLE(value at 40 kHz)`, which scales it by `DT/DT_TUNED` (exactly 1 at 40 kHz, so the F446 output is bit-identical). The velocity window is a time (`VEL_WINDOW`, 475 µs), and `CAN_TIMEOUT` stays in units of 25 µs whatever the loop rate, because stored configs and CAN masters hold numbers in that unit. `make test` builds the simulation at 20 and 10 kHz as well (`-DDT=...`) and runs `control_sim rate`, a scenario written in milliseconds, requiring calibration, position, velocity and torque control, the command timeout and the bus-voltage filter to agree with the 40 kHz results within the tolerances in `tools/test_control.py`. Only the simulation has run at another rate: no board has.
+- Current loop gains: with `R_PHASE`, `L_D` and `L_Q` all set in the config (setup screen `r`, `n`, `o`; inductances entered in µH, stored in H), `k = 2π·I_BW·L` and `ki = (R/L)·DT`; with any of them zero, the defaults `K_SCALE`/`KI_D`/`KI_Q` in `tuning.h` (what every board had before the settings existed, equivalent to about 19 µH and 34 mΩ). The derived gains are checked in the simulation only, not on a bench. The modulator applies about 0.92 of the commanded voltage, so the real bandwidth is that much below `I_BW`.
 - Indentation is tabs; code style follows the existing files (compact, comment only where hardware behavior isn't obvious).
