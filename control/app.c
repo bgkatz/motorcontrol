@@ -33,21 +33,27 @@ CANRxMessage can_rx;
 void control_isr(void){
 	/* Kick the watchdog - if this loop ever stops running, the chip resets */
 	watchdog_kick();
+	isr_stamp(0);
 
 	/* Sample ADCs */
 	analog_sample(&controller);
+	isr_stamp(1);
 
 	/* Sample position sensor */
 	ps_sample(&comm_encoder, DT);
+	isr_stamp(4);
 
 	/* Check for latched faults (overvoltage, overcurrent) */
 	check_faults(&controller);
+	isr_stamp(5);
 
 	/* Run Finite State Machine */
 	run_fsm(&state);
+	isr_stamp(9);
 
 	/* Check for CAN messages */
 	can_tx_rx();
+	isr_stamp(10);
 
 	/* increment loop count */
 	controller.loop_count++;

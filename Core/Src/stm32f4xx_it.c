@@ -60,7 +60,12 @@
  * how long the control interrupt takes and how often it starts, in CPU
  * clock cycles (DWT cycle counter).  Write 1 to .reset to start a new
  * min/max window.  .late counts interrupts that started more than 1.5
- * periods after the one before, i.e. a missed cycle. */
+ * periods after the one before, i.e. a missed cycle.
+ * stage_last / stage_max: time from entry to each isr_stamp(n) in control/
+ * (0 watchdog, 1 ADC, 2 velocity buffer shift, 3 encoder read, 4 rest of
+ * ps_sample, 5 fault check, 6 torque_control, 7 current_reference,
+ * 8 commutate, 9 end of run_fsm, 10 CAN); run_* is to the end of the handler,
+ * after the HAL timer handler.  A stage not passed keeps its old stage_last */
 volatile struct {
 	uint32_t run_last, run_min, run_max;		// entry to exit, cycles
 	uint32_t period_last, period_min, period_max;	// entry to entry, cycles
@@ -68,7 +73,15 @@ volatile struct {
 	uint32_t period_nominal;			// cycles per control period, set by the debugger (0 = late not counted)
 	uint32_t reset;
 	uint32_t t_prev, started;
+	uint32_t stage_last[12], stage_max[12];
 } isr_timing;
+
+void isr_stamp(int stage)
+{
+	uint32_t t = DWT->CYCCNT - isr_timing.t_prev;
+	isr_timing.stage_last[stage] = t;
+	if(t > isr_timing.stage_max[stage]){isr_timing.stage_max[stage] = t;}
+}
 
 static inline uint32_t isr_timing_enter(void)
 {
@@ -88,6 +101,7 @@ static inline uint32_t isr_timing_enter(void)
 		isr_timing.run_min = 0xFFFFFFFF; isr_timing.run_max = 0;
 		isr_timing.period_min = 0xFFFFFFFF; isr_timing.period_max = 0;
 		isr_timing.count = 0; isr_timing.late = 0;
+		for(int i = 0; i < 12; i++){isr_timing.stage_last[i] = 0; isr_timing.stage_max[i] = 0;}
 	}
 	else{
 		isr_timing.period_last = period;

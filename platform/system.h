@@ -31,4 +31,12 @@ uint32_t system_bootloader_version(void);
 
 void led_set(int on);
 
+/* Bench diagnostic (make EXTRA_DEFS=-DISR_TIMING): records the time since
+ * the control interrupt started as stage n's time.  Nothing otherwise */
+#ifdef ISR_TIMING
+void isr_stamp(int stage);
+#else
+#define isr_stamp(stage) ((void)0)
+#endif
+
 #endif
