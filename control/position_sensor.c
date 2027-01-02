@@ -82,6 +82,15 @@ void ps_sample(EncoderStruct * encoder, float dt){
 			/((float)ENC_CPR*dt*(float)(N_POS_SAMPLES-1));
 	encoder->elec_velocity = encoder->ppairs*encoder->velocity;
 
+#ifdef ENC_AGE
+	/* A board whose reading is ENC_AGE seconds old when the currents are
+	 * sampled (a slow link read ahead of time, a sensor with latency): the
+	 * rotor has moved on by speed * age since.  Only the electrical angle is
+	 * corrected - it is what the current loop turns on */
+	encoder->elec_angle += ENC_AGE*encoder->elec_velocity;
+	if(encoder->elec_angle >= TWO_PI_F){encoder->elec_angle -= TWO_PI_F;}
+	else if(encoder->elec_angle < 0.0f){encoder->elec_angle += TWO_PI_F;}
+#endif
 }
 
 void ps_print(EncoderStruct * encoder, int dt_ms){

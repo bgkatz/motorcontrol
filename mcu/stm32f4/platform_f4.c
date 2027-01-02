@@ -246,6 +246,7 @@ void gate_driver_setup_finish(void){
 
 void gate_enable(void){drv_enable_gd(drv);}
 void gate_disable(void){drv_disable_gd(drv);}
+int gate_driver_tripped(void){return 0;}		// the DRV8323's faults are only read and printed (gate_driver_poll_faults)
 
 void gate_driver_poll_faults(void){
 	/* The SPI reads happen with the commutation interrupt masked, so they

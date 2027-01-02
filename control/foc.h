@@ -15,6 +15,7 @@
  * FAULT_MODE (gates off) until explicitly cleared by exiting to the menu */
 #define FAULT_OV		(1<<0)		// bus overvoltage
 #define FAULT_OC		(1<<1)		// phase overcurrent
+#define FAULT_HW		(1<<2)		// the power stage's own protection tripped (platform/gate_driver.h)
 
 
 typedef struct{
@@ -48,6 +49,7 @@ typedef struct{
     uint8_t gate_drive_enabled;                             // Set alongside drv_enable_gd/drv_disable_gd.
                                                             // Overcurrent is only meaningful while driving
     float fault_vbus, fault_iabs;                           // Values captured when a fault first latched
+    int fault_hw;                                           // gate_driver_tripped()'s code when FAULT_HW latched
     float throttle;                                         // Throttle command, -1..1 of the available torque
     uint8_t throttle_mode;                                  // 1: the throttle command sets the torque.  0: the position/velocity/torque law
     uint8_t dq_table_on;                                    // 1: current references come from the d/q table
