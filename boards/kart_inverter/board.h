@@ -65,8 +65,14 @@
 
 /* Bus voltage: 5 mV per volt */
 #define V_SCALE 			(ADC_VREF/4095.0f/0.005f)			// Bus volts per A/D count, 0.161
-#define V_BUS_MAX			360.0f			// torque command is cut above this (soft limit) (to confirm)
-#define V_BUS_FAULT			400.0f			// hard overvoltage limit - latches a fault and disables the gate drive (to confirm)
+/* Pack: 72 cells in series, about 295 V charged (302 V at 4.2 V per cell).
+ * Ratings on the bus: DC-link and snubber capacitors 500 V, module 650 V
+ * (turn-off adds 20-75 V to the bus at the device), bus sensing reads to 660 V.
+ * The soft limit leaves the pack's rise under regeneration some room; the
+ * fault leaves 140 V below the capacitors for what happens after the outputs
+ * are off (a motor above base speed then rectifies into the bus) */
+#define V_BUS_MAX			320.0f			// torque command is cut above this (soft limit)
+#define V_BUS_FAULT			360.0f			// hard overvoltage limit - latches a fault and disables the gate drive
 
 /* Encoder: 16 clocks per angle word, the angle latched when chip select
  * falls.  The link through four RS-422 transceivers and the cable is good
