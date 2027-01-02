@@ -9,7 +9,11 @@
  * FDCAN1, USART2 console.  No CubeMX project: board_init.c sets the
  * peripherals up on their registers.
  *
- * NOT RUN ON HARDWARE YET.  Values marked "to confirm" are first guesses.
+ * THIS FIRMWARE HAS NOT RUN ON THE BOARD YET.  The board's bring-up firmware
+ * (kart_electronics firmware/logic_bringup, version 5) has: clock, serial
+ * port, analog inputs, PWM outputs, dead time, fault-line trips, the encoder
+ * port with an MA702 and the current sensors.  Values marked "to confirm"
+ * are first guesses.
  */
 #ifndef BOARD_H
 #define BOARD_H
@@ -51,10 +55,12 @@
 #define ISNS_ZERO_V			(2.5f*0.667f)
 #define I_SCALE				(ADC_VREF/4095.0f/ISNS_V_PER_A)		// Amps per A/D count, 0.151
 /* +1 if a sensor's output rises with current flowing out of the inverter into
- * the motor terminal, -1 if it falls.  Depends on which way the sensors face:
- * measure it (kart_electronics docs/11_bringup_plan.md, T8 and T14) before
- * closing a current loop.  The wrong sign is positive feedback */
-#define ISNS_SIGN			1
+ * the motor terminal, -1 if it falls.  The wrong sign is positive feedback.
+ * Measured on the first board, 2027-01-01 (kart_electronics
+ * docs/05_mcu_pin_plan.md): all three read positive for current INTO the
+ * module.  The comparators follow the raw signal: the "positive" trip of a
+ * phase is current into the module */
+#define ISNS_SIGN			(-1)
 #define I_TRIP				225.0f			// hardware trip on either polarity of any phase current, A
 
 /* Bus voltage: 5 mV per volt */
@@ -76,9 +82,9 @@
  * 0.5 us + 16 clocks: ENC_LEAD + 5.5 us must cover it, or the control
  * interrupt waits for the rest.  At 1.25 MHz use 10 us */
 #define ENC_LEAD			.000004f
-/* What the sensor itself adds: +-0.5 us on an MA600A, 8-10 us on an MA702 /
- * MA730 / MA732 */
-#define ENC_LATENCY			.0000005f
+/* What the sensor itself adds: +-0.5 us on an MA600A, 8 us typical / 10 us
+ * maximum on an MA702 / MA730 / MA732.  The boards are fitted with MA702s */
+#define ENC_LATENCY			.000009f
 /* How old the angle is when the currents are sampled.  The control code
  * advances the electrical angle by speed * ENC_AGE (position_sensor.c) */
 #define ENC_AGE				(ENC_LEAD + ENC_LATENCY)

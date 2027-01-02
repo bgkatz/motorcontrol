@@ -8,7 +8,8 @@
  * PWM counter stopped.  control/app.c and the platform code
  * (mcu/stm32g4/platform_g4.c) take it from there.
  *
- * NOT RUN ON HARDWARE YET.
+ * NOT RUN ON HARDWARE YET (the bring-up firmware it follows has been, up to
+ * its version 5).
  */
 #include <stdio.h>
 #include "g4.h"
@@ -156,12 +157,15 @@ static void trips_init(void){
 	COMP7->CSR = (5u << COMP_CSR_INMSEL_Pos) | neg;
 	delay_ms(1);
 
-	/* Edges remembered so that a trip can be named afterwards; none of them
-	 * raises an interrupt */
+	/* Edges remembered so that a trip can be named afterwards.  The
+	 * comparator lines are unmasked by gate_enable, for one interrupt each
+	 * (g4_comp_irq) */
 	SYSCFG->EXTICR[0] = (SYSCFG->EXTICR[0] & ~(0xFu << 8)) | (3u << 8);	// line 2 = PD2 (nFLT)
 	EXTI->FTSR1 |= 1u << 2;
-	EXTI->RTSR1 |= (3u << 21) | (7u << 29);				// COMP1-5
+	EXTI->RTSR1 |= (3u << 21) | (7u << 29);				// COMP1-5, either edge
+	EXTI->FTSR1 |= (3u << 21) | (7u << 29);
 	EXTI->RTSR2 |= 1u << 1;								// COMP7
+	EXTI->FTSR2 |= 1u << 1;
 }
 
 static uint32_t dtg_encode(float ns, float f_dts){
@@ -394,6 +398,10 @@ void TIM8_CC_IRQHandler(void){
 	PWM_TIM->SR = ~TIM_SR_CC4IF;
 	g4_encoder_start();
 }
+
+void COMP1_2_3_IRQHandler(void){g4_comp_irq();}
+void COMP4_5_6_IRQHandler(void){g4_comp_irq();}
+void COMP7_IRQHandler(void){g4_comp_irq();}
 
 static void die(void){
 	/* Processor fault, or the crystal stopped: power stage off and wait for

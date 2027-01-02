@@ -153,6 +153,8 @@ class Board:
         elif a == USART2 + 0x24:
             self.put(a, self.rx_char or 0)
             self.rx_char = None
+        elif a in (0x40010204, 0x4001020C, 0x40010218):
+            self.put(a, self.u32(a) | (1 << 30))                                # COMP2, 4, 7: raw output high = inside the negative level
         elif a == GPIOB + 0x10:
             self.put(a, 1 << 10)                                                # RDY
         elif a == GPIOD + 0x10:
@@ -300,7 +302,7 @@ def main():
         if b.irq_enabled and "Calibrate" in b.console:
             break
     ok &= check("Firmware Version Number" in b.console and "Calibrate" in b.console, "boots to the menu")
-    ok &= check("Gate drivers: RDY 1  nFLT 1  nOCD 1" in b.console, "reports the gate driver lines at start-up")
+    ok &= check("Gate drivers: RDY 1  nFLT 1  nOCD 1   current comparators past their level: none" in b.console, "reports the gate driver lines at start-up")
     ok &= check(b.irq_enabled, "enables its interrupts")
     ok &= check(not (b.odr[GPIOC] & (1 << 5)) and not (b.bdtr & 0x8000), "gate drivers in reset and outputs off in the menu")
     ok &= check(not (b.odr[GPIOC] & (1 << 4)), "CAN transceiver out of standby")

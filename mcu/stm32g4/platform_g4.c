@@ -10,7 +10,8 @@
  * the board's start-up code (board_init.c) has set the peripherals up before
  * any of this is called.
  *
- * NOT RUN ON HARDWARE YET.
+ * NOT RUN ON HARDWARE YET.  The register set-up and the comparator handling
+ * follow the board's bring-up firmware, which has.
  */
 #include <stdio.h>
 #include "g4.h"
@@ -155,23 +156,47 @@ int encoder_read(void){
  * locked-up processor through the system break.  Nothing sets it again but
  * gate_enable. */
 enum{TRIP_NFLT = 1, TRIP_NOCD = 2, TRIP_RDY = 3, TRIP_CLOCK = 4, TRIP_UNKNOWN = 5, TRIP_COMP = 7};	// TRIP_COMP + 0..5: U+ U- V+ V- W+ W-
+/* The comparators see the sensors' raw signal, whatever sign the control
+ * code gives the currents (ISNS_SIGN): named by direction */
+#define TRIP_DIR_POS	((ISNS_SIGN) > 0 ? "out of the inverter" : "into the inverter")
+#define TRIP_DIR_NEG	((ISNS_SIGN) > 0 ? "into the inverter" : "out of the inverter")
 static const char *const trip_name[] = {"none", "gate driver fault line (nFLT)", "current sensor over-current line (nOCD)",
 	"gate driver supply not ready (RDY)", "clock failure or processor lock-up", "outputs found off, cause not identified", "",
-	"phase U over-current, positive", "phase U over-current, negative", "phase V over-current, positive",
-	"phase V over-current, negative", "phase W over-current, positive", "phase W over-current, negative"};
+	"phase U over-current", "phase U over-current", "phase V over-current",
+	"phase V over-current", "phase W over-current", "phase W over-current"};
 static volatile uint8_t gd_armed, gd_arm_wait, gd_trip, gd_trip_report;
 
-/* COMP1, 2, 3, 4, 5, 7 = U+, U-, V+, V-, W+, W-, as bits 0..5.  The negative
- * ones are inverted at the comparator, so a set bit means "past the level" */
+/* COMP1, 2, 3, 4, 5, 7 = U+, U-, V+, V-, W+, W-, as bits 0..5, a set bit
+ * meaning "past the level".  CSR.VALUE is the raw comparison, taken before
+ * the polarity bit that the break input sees, so the negative ones are
+ * inverted here again (found on the board: the bring-up firmware first
+ * reported them the wrong way round) */
+#define COMPS_NEG	0x2Au			// U-, V-, W-
 static uint32_t comps_now(void){
-	return ((COMP1->CSR >> COMP_CSR_VALUE_Pos) & 1u) | ((COMP2->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 1
+	return (((COMP1->CSR >> COMP_CSR_VALUE_Pos) & 1u) | ((COMP2->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 1
 		| ((COMP3->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 2 | ((COMP4->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 3
-		| ((COMP5->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 4 | ((COMP7->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 5;
+		| ((COMP5->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 4 | ((COMP7->CSR >> COMP_CSR_VALUE_Pos) & 1u) << 5) ^ COMPS_NEG;
 }
+/* A current that creeps up to the level with noise on it makes a comparator
+ * chatter: the first pulse stops the PWM and can be over before anything
+ * looks.  So gate_enable lets each comparator raise one interrupt, which
+ * only remembers it and masks itself again (as the bring-up firmware does
+ * since its version 5: without this a short trip had no name) */
+#define COMP_L1		((3u << 21) | (7u << 29))		// EXTI lines 21, 22, 29, 30, 31 = COMP1-5
+#define COMP_L2		(1u << 1)						// line 33 = COMP7
+static volatile uint32_t comp_seen;
 static uint32_t comps_latched(void){
-	/* rising edges remembered by the EXTI block: lines 21, 22, 29, 30, 31 (COMP1-5) and 33 (COMP7) */
+	/* crossings (either edge) waiting in the EXTI block */
 	uint32_t a = EXTI->PR1, b = EXTI->PR2;
 	return ((a >> 21) & 3u) | ((a >> 29) & 7u) << 2 | ((b >> 1) & 1u) << 5;
+}
+void g4_comp_irq(void){
+	uint32_t a = EXTI->PR1 & EXTI->IMR1 & COMP_L1, b = EXTI->PR2 & EXTI->IMR2 & COMP_L2;
+	comp_seen |= comps_latched();
+	EXTI->IMR1 &= ~a;
+	EXTI->IMR2 &= ~b;
+	EXTI->PR1 = a;
+	EXTI->PR2 = b;
 }
 static uint32_t comps_enabled(void){
 	uint32_t af = PWM_TIM->AF1;
@@ -179,14 +204,19 @@ static uint32_t comps_enabled(void){
 		| ((af & TIM1_AF1_BKCMP4E) ? 8u : 0) | ((af & TIM1_AF1_BKCMP5E) ? 16u : 0) | ((af & TIM1_AF1_BKCMP7E) ? 32u : 0);
 }
 static void latches_clear(void){
-	EXTI->PR1 = 1u << 2 | 3u << 21 | 7u << 29;
-	EXTI->PR2 = 1u << 1;
+	/* Called from the control interrupt, which shares its priority with the
+	 * comparator interrupts: none of them can run in the middle of this */
+	EXTI->PR1 = (1u << 2) | COMP_L1;
+	EXTI->PR2 = COMP_L2;
+	comp_seen = 0;
+	EXTI->IMR1 |= COMP_L1;
+	EXTI->IMR2 |= COMP_L2;
 }
 
 static int trip_cause(void){
 	uint32_t sr = PWM_TIM->SR;
 	uint32_t comp = comps_now() & comps_enabled();
-	if(!comp){comp = comps_latched() & comps_enabled();}		// already back inside its level
+	if(!comp){comp = (comp_seen | comps_latched()) & comps_enabled();}		// already back inside its level
 	if(sr & TIM_SR_SBIF){return TRIP_CLOCK;}
 	if((sr & TIM_SR_BIF) && !pin_read(GD_NFLT)){return TRIP_NFLT;}
 	if((sr & TIM_SR_BIF) && comp){return TRIP_COMP + (int)__builtin_ctz(comp);}
@@ -265,7 +295,8 @@ int gate_driver_tripped(void){
 void gate_driver_poll_faults(void){
 	if(gd_trip_report){
 		gd_trip_report = 0;
-		printf("  Power stage trip %d: %s\r\n", gd_trip, trip_name[gd_trip]);
+		const char *dir = (gd_trip < TRIP_COMP) ? "" : (((gd_trip - TRIP_COMP) & 1) ? TRIP_DIR_NEG : TRIP_DIR_POS);
+		printf("  Power stage trip %d: %s%s%s\r\n", gd_trip, trip_name[gd_trip], *dir ? ", current " : "", dir);
 	}
 }
 
@@ -415,6 +446,12 @@ void system_start(void){
 	NVIC_SetPriority(ADC1_2_IRQn, 0);
 	NVIC_SetPriority(TIM8_CC_IRQn, 0);
 	NVIC_SetPriority(USART2_IRQn, 3);
+	NVIC_SetPriority(COMP1_2_3_IRQn, 0);
+	NVIC_SetPriority(COMP4_5_6_IRQn, 0);
+	NVIC_SetPriority(COMP7_IRQn, 0);
+	NVIC_EnableIRQ(COMP1_2_3_IRQn);
+	NVIC_EnableIRQ(COMP4_5_6_IRQn);
+	NVIC_EnableIRQ(COMP7_IRQn);
 	enc_background = 1;
 	PWM_TIM->SR = ~TIM_SR_CC4IF;
 	PWM_TIM->DIER |= TIM_DIER_CC4IE;
